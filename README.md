@@ -1,6 +1,8 @@
 # FIT Change Detector
 
 [![Lifecycle:Maturing](https://img.shields.io/badge/Lifecycle-Maturing-007EC6)](https://github.com/bcgov/repomountie/blob/master/doc/lifecycle-badges.md)
+[![Actions Status](https://github.com/bcgov/FIT_changedetector/actions/workflows/test.yml/badge.svg)](https://github.com/bcgov/FIT_changedetector/actions?query=workflow%3ATest)
+[![pypi](https://img.shields.io/pypi/v/fit_changedetector.svg)](https://pypi.python.org/pypi/fit_changedetector/)
 
 Compare two sets of geo-data and report on the differences.
 
