@@ -4,10 +4,22 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    # wait a week after a release before proposing it: a compromised release is
+    # usually found and pulled by then
+    cooldown:
+      default-days: 7
+    # fit_changedetector is a library: update uv.lock only, never raise lower bounds in
+    # pyproject.toml
+    versioning-strategy: "lockfile-only"
+    groups:
+      python:
+        patterns: ["*"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
