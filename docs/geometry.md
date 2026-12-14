@@ -17,8 +17,7 @@ for details.
 
 Curved geometry types (`CIRCULARSTRING`, `COMPOUNDCURVE`, `CURVEPOLYGON`, etc, as
 found in some `.gdb` sources) are not supported - only `POINT`, `LINESTRING`,
-`POLYGON` and their `MULTI*` equivalents are
-([#66](https://github.com/bcgov/FIT_changedetector/issues/66)). GDAL segments
+`POLYGON` and their `MULTI*` equivalents are. GDAL segments
 curves into their linear approximation on read, so a curved source may appear to
 work, but the precision of that approximation is not controlled by
 fit_changedetector and results involving curved input should not be relied on.
