@@ -17,11 +17,17 @@ changedetector_common.py at all.
 """
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import geopandas
+import pyogrio
 import pytest
+from click.testing import CliRunner
+
+from fit_changedetector.cli import cli
 
 ARCGIS_DIR = (
     Path(__file__).resolve().parent.parent / "src" / "fit_changedetector" / "arcgis"
@@ -118,9 +124,9 @@ def test_build_common_diff_args_layers_precision_suffixes_and_flags():
     assert args == [
         "original.gdb",
         "new.gdb",
-        "--layer-a",
+        "--table-a",
         "layer_a",
-        "--layer-b",
+        "--table-b",
         "layer_b",
         "--hash-key",
         "fcd_hash_id",
@@ -209,7 +215,7 @@ def test_run_cli_errors_clearly_outside_a_venv(monkeypatch, tmp_path):
     monkeypatch.setattr(cc.arcpy, "ExecuteError", _ExecuteError)
     monkeypatch.setattr(cc.subprocess, "Popen", MagicMock())
     with pytest.raises(_ExecuteError):
-        cc.run_cli("diff", [])
+        cc.run_cli("compare", [])
     assert "pyvenv.cfg" in cc.arcpy.AddError.call_args.args[0]
     cc.subprocess.Popen.assert_not_called()
 
@@ -223,7 +229,7 @@ def test_run_cli_runs_venv_python_with_clean_env(monkeypatch, tmp_path):
     popen.return_value.returncode = 0
     monkeypatch.setattr(cc.subprocess, "Popen", popen)
 
-    assert cc.run_cli("diff", ["a.gdb", "b.gdb"]) == ["line one", "line two"]
+    assert cc.run_cli("compare", ["a.gdb", "b.gdb"]) == ["line one", "line two"]
 
     args, kwargs = popen.call_args
     assert args[0] == [
@@ -231,7 +237,7 @@ def test_run_cli_runs_venv_python_with_clean_env(monkeypatch, tmp_path):
         "-u",
         "-m",
         "fit_changedetector",
-        "diff",
+        "compare",
         "a.gdb",
         "b.gdb",
     ]
@@ -344,3 +350,45 @@ def test_validator_explicit_precision_with_unsupported_units_not_flagged():
     validator.updateMessages()
     assert validator.params[7].value == 0.1
     validator.params[7].setErrorMessage.assert_not_called()
+
+
+def _load_tool_script(name):
+    """Load one of the tool scripts (which import changedetector_common by name)"""
+    sys.modules["changedetector_common"] = cc
+    spec = importlib.util.spec_from_file_location(name, ARCGIS_DIR / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _tool_param(**overrides):
+    return _base_param(
+        original_file="tests/data/parks_a.geojson",
+        new_file="tests/data/parks_b.geojson",
+        primary_key="id",
+        debug=False,
+        **overrides,
+    )
+
+
+def test_diff2gdb_tool_writes_gdb_only(tmp_path):
+    """The Diff2GDB tool's CLI run writes the .gdb (and, with dump_inputs, the
+    sources) and prints nothing, as before the compare command replaced diff2gdb"""
+    tool = _load_tool_script("changedetector_diff2gdb")
+    out = tmp_path / "out.gdb"
+    args = tool.build_cli_args(_tool_param(dump_inputs=True), out)
+    result = CliRunner().invoke(cli, ["compare", *args])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert len(geopandas.read_file(out, layer="MODIFIED_ATTR")) == 4
+    assert "source_original" in [t[0] for t in pyogrio.list_layers(out)]
+
+
+def test_diff2json_tool_writes_summary_file(tmp_path):
+    tool = _load_tool_script("changedetector_diff2json")
+    out = tmp_path / "out.json"
+    args = tool.build_cli_args(_tool_param(), out)
+    result = CliRunner().invoke(cli, ["compare", *args])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert json.loads(out.read_text())["MODIFIED_ATTR"] == 4

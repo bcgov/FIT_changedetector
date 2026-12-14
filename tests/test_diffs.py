@@ -25,9 +25,26 @@ from fit_changedetector.changedetector import (
     _common_int_dtype,
     _drop_identical,
     _hash_record,
-    _read_and_diff,
+    _read_and_compare,
     _validate_and_prepare_diff_inputs,
 )
+from fit_changedetector.cli import _write_summary
+
+
+def _json_summary(
+    file_a, file_b, *, out_file=None, counts_only=False, **compare_options
+):
+    """Compare two files and print (or write to out_file) the JSON summary, as
+    the CLI's compare command does"""
+    results = fcd.compare_files(file_a, file_b, **compare_options)
+    _write_summary(
+        results,
+        compare_options.get("primary_key")
+        or compare_options.get("hash_key", "fcd_hash_id"),
+        allow_duplicates=compare_options.get("allow_duplicates", False),
+        counts_only=counts_only,
+        out_file=out_file,
+    )
 
 
 @pytest.fixture
@@ -142,7 +159,7 @@ def test_add_hash_key_null_geometry_not_dropped_hashed_as_null():
     a null attribute is), keying the record on its other hashed fields - see
     https://github.com/bcgov/FIT_changedetector/issues/141."""
     df = GeoDataFrame({"v": ["x", "y"]}, geometry=[Point(0, 0), None], crs=3005)
-    out = fcd.add_hash_key(df, "h", ["v", "geometry"], drop_null_geometry=False)
+    out = fcd.add_hash_key(df, "h", fields=["v", "geometry"], drop_null_geometry=False)
     assert len(out) == 2
     assert out["h"].iloc[1] == hashlib.sha1(b'["y",null]').hexdigest()
     assert out["h"].iloc[0] == hashlib.sha1(b'["x","POINT (0 0)"]').hexdigest()
@@ -151,7 +168,7 @@ def test_add_hash_key_null_geometry_not_dropped_hashed_as_null():
 def test_add_hash_key_null_geometry_default_dropped():
     """drop_null_geometry defaults to True when geometry is hashed."""
     df = GeoDataFrame({"v": ["x", "y"]}, geometry=[Point(0, 0), None], crs=3005)
-    out = fcd.add_hash_key(df, "h", ["v", "geometry"])
+    out = fcd.add_hash_key(df, "h", fields=["v", "geometry"])
     assert list(out["v"]) == ["x"]
 
 
@@ -162,9 +179,13 @@ def test_add_hash_key_null_geometry_shared_attributes_are_duplicates():
         {"v": ["x", "y", "y"]}, geometry=[Point(0, 0), None, None], crs=3005
     )
     with pytest.raises(ValueError, match="Duplicate values for output hash"):
-        fcd.add_hash_key(df, "h", ["v", "geometry"], drop_null_geometry=False)
+        fcd.add_hash_key(df, "h", fields=["v", "geometry"], drop_null_geometry=False)
     out = fcd.add_hash_key(
-        df, "h", ["v", "geometry"], drop_null_geometry=False, allow_duplicates=True
+        df,
+        "h",
+        fields=["v", "geometry"],
+        drop_null_geometry=False,
+        allow_duplicates=True,
     )
     assert out["h"].iloc[1] == out["h"].iloc[2]
 
@@ -175,10 +196,10 @@ def test_add_hash_key_null_geometry_geometry_only_raises():
     with pytest.raises(
         ValueError, match="Cannot hash null geometries on geometry alone"
     ):
-        fcd.add_hash_key(df, "h", ["geometry"], drop_null_geometry=False)
+        fcd.add_hash_key(df, "h", fields=["geometry"], drop_null_geometry=False)
 
 
-def test_gdf_diff_null_geometry_in_both_unchanged():
+def test_compare_null_geometry_in_both_unchanged():
     """A record with no geometry in either source, and no attribute change,
     is UNCHANGED - see https://github.com/bcgov/FIT_changedetector/issues/140.
     Missing -> present still counts as a geometry change."""
@@ -192,14 +213,14 @@ def test_gdf_diff_null_geometry_in_both_unchanged():
         geometry=[Point(0, 0), None, Point(5, 5), None],
         crs=3005,
     )
-    diff = fcd.gdf_diff(df_a, df_b, "id")
+    diff = fcd.compare(df_a, df_b, "id")
     assert sorted(diff["UNCHANGED"]["id"]) == [1, 2]
     assert list(diff["MODIFIED_BOTH"]["id"]) == [3]
     assert list(diff["MODIFIED_GEOM"]["id"]) == [4]
     assert len(diff["MODIFIED_ATTR"]) == 0
 
 
-def test_gdf_diff_hash_key_null_geometry_kept():
+def test_compare_hash_key_null_geometry_kept():
     """Records without geometry are tracked through a hash-keyed diff when
     drop_null_geometry=False: unchanged if their hashed attributes are
     unchanged, otherwise (a different hash) deleted + new."""
@@ -210,9 +231,9 @@ def test_gdf_diff_hash_key_null_geometry_kept():
         {"v": ["x", "y", "q"]}, geometry=[Point(0, 0), None, None], crs=3005
     )
     fields = ["v", "geometry"]
-    df_a = fcd.add_hash_key(df_a, "h", fields, drop_null_geometry=False)
-    df_b = fcd.add_hash_key(df_b, "h", fields, drop_null_geometry=False)
-    diff = fcd.gdf_diff(df_a, df_b, "h")
+    df_a = fcd.add_hash_key(df_a, "h", fields=fields, drop_null_geometry=False)
+    df_b = fcd.add_hash_key(df_b, "h", fields=fields, drop_null_geometry=False)
+    diff = fcd.compare(df_a, df_b, "h")
     assert sorted(diff["UNCHANGED"]["v"]) == ["x", "y"]
     assert list(diff["DELETED"]["v"]) == ["z"]
     assert list(diff["NEW"]["v"]) == ["q"]
@@ -245,7 +266,7 @@ def test_add_hash_ll(caplog):
 def test_diff():
     df_a = geopandas.read_file("tests/data/parks_a.geojson")
     df_b = geopandas.read_file("tests/data/parks_b.geojson")
-    d = fcd.gdf_diff(df_a, df_b, primary_key="id", return_type="gdf")
+    d = fcd.compare(df_a, df_b, primary_key="id")
     assert len(d["NEW"] == 1)
     assert len(d["DELETED"] == 1)
     assert len(d["UNCHANGED"] == 1)
@@ -260,27 +281,23 @@ def test_diff_primary_key_and_hash_fields_raises():
     with pytest.raises(
         ValueError, match="has no effect when a primary_key is supplied"
     ):
-        fcd.diff_to_json(
+        _json_summary(
             "tests/data/parks_a.geojson",
             "tests/data/parks_b.geojson",
-            None,
-            None,
             primary_key="id",
             hash_fields=["name"],
         )
 
 
 def test_diff_allow_duplicates_reports_duplicates(gdf):
-    """With allow_duplicates, gdf_diff drops all but the first occurrence of a
+    """With allow_duplicates, compare drops all but the first occurrence of a
     duplicated primary key (per source) and returns the dropped records under
     "DUPLICATES", tagged by which source (suffix_a/suffix_b) they came from.
     """
     df_a = gdf.copy()
     df_a.loc[1, "pk"] = df_a.loc[0, "pk"]  # duplicate pk in source a only
     df_b = gdf.copy()
-    d = fcd.gdf_diff(
-        df_a, df_b, primary_key="pk", return_type="gdf", allow_duplicates=True
-    )
+    d = fcd.compare(df_a, df_b, primary_key="pk", allow_duplicates=True)
     assert len(d["DUPLICATES"]) == 1
     assert d["DUPLICATES"]["pk"].iloc[0] == df_a.loc[0, "pk"]
     assert d["DUPLICATES"]["_fcd_source_"].iloc[0] == "a"
@@ -291,10 +308,10 @@ def test_diff_modified_columns(gdf):
     df_a = gdf.copy()
     df_b = gdf.copy()
     df_b.at[2, "col2"] = "uuu"
-    d = fcd.gdf_diff(df_a, df_b, primary_key="pk", return_type="gdf")
+    d = fcd.compare(df_a, df_b, primary_key="pk")
     assert list(d["MODIFIED_ATTR"].columns) == ["pk", "col2_a", "col2_b", "geometry"]
     df_b.at[2, "geometry"] = Point(10, 10)
-    d = fcd.gdf_diff(df_a, df_b, primary_key="pk", return_type="gdf")
+    d = fcd.compare(df_a, df_b, primary_key="pk")
     assert list(d["MODIFIED_BOTH"].columns) == ["pk", "col2_a", "col2_b", "geometry"]
 
 
@@ -303,7 +320,7 @@ def test_diff_source_columns(gdf):
     df_a = gdf.copy()
     df_b = gdf.copy()
     df_b.loc[:, "C"] = df_b.loc[:, "col1"]  # different schema in source b
-    d = fcd.gdf_diff(df_a, df_b, primary_key="pk", return_type="gdf")
+    d = fcd.compare(df_a, df_b, primary_key="pk")
     # additions - schema b
     assert list(d["NEW"].columns) == list(df_b.columns)
     # deleted - schema a
@@ -314,11 +331,11 @@ def test_diff_source_columns(gdf):
     assert list(d["MODIFIED_GEOM"].columns) == list(df_b.columns)
 
 
-def test_gdf_diff_different_geometry_column_names():
+def test_compare_different_geometry_column_names():
     """df_a's and df_b's own geometry columns can be named differently -
     only possible for a GeoParquet source, which preserves its own internal
     column name on read rather than being normalized to "geometry" like
-    every other format (eg via geopandas.read_file()/pyogrio). gdf_diff must
+    every other format (eg via geopandas.read_file()/pyogrio). compare must
     still produce correct results, keeping each schema-preserving output's
     own geometry column name rather than crashing or silently producing the
     wrong schema.
@@ -329,7 +346,7 @@ def test_gdf_diff_different_geometry_column_names():
     df_b = GeoDataFrame(
         {"id": [1, 2]}, geometry=[Point(0, 0), Point(2, 2)], crs="EPSG:3005"
     ).rename_geometry("geom")
-    d = fcd.gdf_diff(df_a, df_b, primary_key="id", return_type="gdf")
+    d = fcd.compare(df_a, df_b, primary_key="id")
     assert len(d["UNCHANGED"]) == 1
     assert len(d["MODIFIED_GEOM"]) == 1
     # MODIFIED_GEOM has "same schema as dataset b" - df_b's own geometry
@@ -339,7 +356,7 @@ def test_gdf_diff_different_geometry_column_names():
     assert d["MODIFIED_GEOM"]["geom"].iloc[0] == Point(2, 2)
 
 
-def test_gdf_diff_different_geometry_column_names_duplicates():
+def test_compare_different_geometry_column_names_duplicates():
     """DUPLICATES combines rows from both sources into one table, so needs a
     single consistent geometry column even when df_a/df_b's own geometry
     columns are named differently.
@@ -354,18 +371,16 @@ def test_gdf_diff_different_geometry_column_names_duplicates():
         geometry=[Point(0, 0), Point(1, 1)],
         crs="EPSG:3005",
     ).rename_geometry("geom")
-    d = fcd.gdf_diff(
-        df_a, df_b, primary_key="id", allow_duplicates=True, return_type="gdf"
-    )
+    d = fcd.compare(df_a, df_b, primary_key="id", allow_duplicates=True)
     assert len(d["DUPLICATES"]) == 1
     assert d["DUPLICATES"].geometry.name == "geometry"
     assert d["DUPLICATES"]["_fcd_source_"].iloc[0] == "a"
 
 
-def test_diff_to_gdb_geoparquet_different_geometry_column_names(tmp_path):
-    """diff_to_gdb must not crash writing results when the two GeoParquet
+def test_compare_files_geoparquet_different_geometry_column_names(tmp_path):
+    """compare_files must not crash writing results when the two GeoParquet
     sources preserve differently-named geometry columns - see
-    test_gdf_diff_different_geometry_column_names.
+    test_compare_different_geometry_column_names.
     """
     df_a = GeoDataFrame(
         {"id": [1, 2]}, geometry=[Point(0, 0), Point(1, 1)], crs="EPSG:3005"
@@ -379,7 +394,7 @@ def test_diff_to_gdb_geoparquet_different_geometry_column_names(tmp_path):
     df_b.to_parquet(path_b)
 
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(str(path_a), str(path_b), None, None, out_file, primary_key="id")
+    fcd.compare_files(str(path_a), str(path_b), results_file=out_file, primary_key="id")
 
     modified = geopandas.read_file(out_file, layer="MODIFIED_GEOM")
     assert len(modified) == 1
@@ -405,9 +420,7 @@ def test_diff_parquet_integer_nulls_without_pandas_metadata(tmp_path, capsys):
     pyarrow.parquet.write_table(table.replace_schema_metadata(metadata), path_a)
     assert geopandas.read_parquet(path_a)["n"].dtype == "float64"
 
-    fcd.diff_to_json(
-        str(path_a), str(tmp_path / "b.gpkg"), None, None, primary_key="id"
-    )
+    _json_summary(str(path_a), str(tmp_path / "b.gpkg"), primary_key="id")
     out = json.loads(capsys.readouterr().out)
     assert out["UNCHANGED"] == 2
     assert out["keys"]["MODIFIED_ATTR"] == [3]
@@ -420,7 +433,7 @@ def test_diff_ignore_columns_default():
     df_b = geopandas.read_file("tests/data/parks_b.geojson").rename(
         columns={"parkclasscode": "Shape_Area"}
     )
-    d = fcd.gdf_diff(df_a, df_b, primary_key="id", return_type="gdf", suffix_a="a")
+    d = fcd.compare(df_a, df_b, primary_key="id", suffix_a="a")
     assert "Shape_Area_a" not in d["MODIFIED_BOTH"].columns
     assert "Shape_Area_a" not in d["MODIFIED_ATTR"].columns
 
@@ -429,11 +442,10 @@ def test_diff_ignore_columns(gdf):
     df_a = gdf.copy()
     df_b = gdf.copy()
     df_b.at[2, "col2"] = "uuu"
-    d = fcd.gdf_diff(
+    d = fcd.compare(
         df_a,
         df_b,
         primary_key="pk",
-        return_type="gdf",
         suffix_a="a",
         ignore_fields=["col2"],
     )
@@ -447,11 +459,10 @@ def test_diff_ignore_pk(gdf):
     df_b = df_b.rename(columns={"pk": "fid"})
     df_b.at[2, "col2"] = "uuu"
     with pytest.raises(ValueError):
-        fcd.gdf_diff(
+        fcd.compare(
             df_a,
             df_b,
             primary_key="fid",
-            return_type="gdf",
             suffix_a="a",
             ignore_fields=["fid"],
         )
@@ -480,11 +491,10 @@ def test_diff_ignore_fields_removes_all_matches_regardless_of_order():
     # modified attributes
     for col in ["col1", "col2", "col3", "col4", "col5"]:
         df_b[col] = "b"
-    d = fcd.gdf_diff(
+    d = fcd.compare(
         df_a,
         df_b,
         primary_key="pk",
-        return_type="gdf",
         ignore_fields=["col1", "col2", "col3", "col4"],
     )
     modified_columns = set(d["MODIFIED_ATTR"].columns)
@@ -498,7 +508,7 @@ def test_diff_ignore_fields_removes_all_matches_regardless_of_order():
 def test_diff_non_spatial():
     df_a = geopandas.read_file("tests/data/pets_1.csv")
     df_b = geopandas.read_file("tests/data/pets_2.csv")
-    d = fcd.gdf_diff(df_a, df_b, primary_key="id", return_type="gdf")
+    d = fcd.compare(df_a, df_b, primary_key="id")
     assert len(d["NEW"] == 1)
     assert len(d["DELETED"] == 1)
     assert len(d["UNCHANGED"] == 1)
@@ -544,13 +554,13 @@ def test_precision():
     df_b = df_a.copy()
     df_b["geometry"] = df_b.geometry.set_precision(0.1)
     # compare with .001 precision - every geom changes
-    diff_high_precision = fcd.gdf_diff(
-        df_a, df_b, primary_key="id", return_type="gdf", precision=0.001
-    )["MODIFIED_GEOM"]
+    diff_high_precision = fcd.compare(df_a, df_b, primary_key="id", precision=0.001)[
+        "MODIFIED_GEOM"
+    ]
     # compare with 1m precision - no changes
-    diff_low_precision = fcd.gdf_diff(
-        df_a, df_b, primary_key="id", return_type="gdf", precision=1
-    )["MODIFIED_GEOM"]
+    diff_low_precision = fcd.compare(df_a, df_b, primary_key="id", precision=1)[
+        "MODIFIED_GEOM"
+    ]
     assert len(diff_high_precision) == 2
     assert len(diff_low_precision) == 0
 
@@ -558,7 +568,7 @@ def test_precision():
 def test_diff_geom_vertex_order_and_winding_not_modified():
     """Vertex order / ring winding differences alone are not flagged as modified.
 
-    gdf_diff normalizes geometries before comparing (see gdf_diff's use of
+    compare() normalizes geometries before comparing (see its use of
     .normalize().geom_equals_exact()), so it matches topological equality
     (GeoSeries.geom_equals) rather than raw vertex-order-sensitive equality
     (geom_equals_exact/geom_equals_identical without normalizing first).
@@ -579,7 +589,7 @@ def test_diff_geom_vertex_order_and_winding_not_modified():
     df_b = GeoDataFrame(
         {"id": [1, 2], "geometry": [rotated_start, reversed_winding]}, crs="EPSG:3005"
     )
-    d = fcd.gdf_diff(df_a, df_b, primary_key="id", return_type="gdf")
+    d = fcd.compare(df_a, df_b, primary_key="id")
     assert len(d["UNCHANGED"]) == 2
     assert len(d["MODIFIED_GEOM"]) == 0
 
@@ -588,7 +598,7 @@ def test_diff_geom_extra_vertex_flagged_modified():
     """An added vertex on an existing edge (same shape/area, no topological
     change) is still flagged MODIFIED_GEOM.
 
-    gdf_diff compares with geom_equals_exact (positional, vertex-count
+    compare() checks geometries with geom_equals_exact (positional, vertex-count
     sensitive), not the topological geom_equals, so a change to the vertex
     list alone is detected even though GeoSeries.geom_equals considers the
     two geometries equal (same point set/shape).
@@ -605,7 +615,7 @@ def test_diff_geom_extra_vertex_flagged_modified():
 
     df_a = GeoDataFrame({"id": [1], "geometry": [square]}, crs="EPSG:3005")
     df_b = GeoDataFrame({"id": [1], "geometry": [extra_vertex]}, crs="EPSG:3005")
-    d = fcd.gdf_diff(df_a, df_b, primary_key="id", return_type="gdf")
+    d = fcd.compare(df_a, df_b, primary_key="id")
     assert len(d["MODIFIED_GEOM"]) == 1
     assert len(d["UNCHANGED"]) == 0
 
@@ -615,7 +625,7 @@ def test_diff_geom_tiny_shift_within_precision_not_modified():
     unchanged, even though strict equality (geom_equals/geom_equals_identical)
     considers the geometries different.
 
-    geom_equals_exact's numeric tolerance is what gdf_diff relies on for
+    geom_equals_exact's numeric tolerance is what compare relies on for
     float-noise tolerant comparison - geom_equals/geom_equals_identical have
     no such tolerance.
     """
@@ -630,7 +640,7 @@ def test_diff_geom_tiny_shift_within_precision_not_modified():
 
     df_a = GeoDataFrame({"id": [1], "geometry": [square]}, crs="EPSG:3005")
     df_b = GeoDataFrame({"id": [1], "geometry": [tiny_shift]}, crs="EPSG:3005")
-    d = fcd.gdf_diff(df_a, df_b, primary_key="id", return_type="gdf", precision=0.01)
+    d = fcd.compare(df_a, df_b, primary_key="id", precision=0.01)
     assert len(d["UNCHANGED"]) == 1
     assert len(d["MODIFIED_GEOM"]) == 0
 
@@ -674,7 +684,7 @@ def test_invalid_diff_precision(gdf):
     df_b = gdf.copy()
     df_b.at[2, "col2"] = "uuu"
     with pytest.raises(ValueError):
-        fcd.gdf_diff(df_a, df_b, primary_key="pk", precision=999)
+        fcd.compare(df_a, df_b, primary_key="pk", precision=999)
 
 
 def _spatial_gdf():
@@ -735,7 +745,7 @@ def test_validate_diff_inputs_dtype_mismatch():
         _validate_and_prepare_diff_inputs(df_a, df_b, "pk", [], [], 0.01)
 
 
-def test_gdf_diff_integer_width_mismatch_warns(caplog):
+def test_compare_integer_width_mismatch_warns(caplog):
     """Integer fields of differing width (including the primary key) are
     compared as their smallest common type (here Int64), with a warning,
     rather than rejected (#128)."""
@@ -745,7 +755,7 @@ def test_gdf_diff_integer_width_mismatch_warns(caplog):
     df_a["pk"] = df_a["pk"].astype("int16")
     df_b["pk"] = df_b["pk"].astype("Int64")
     with caplog.at_level("WARNING"):
-        diff = fcd.gdf_diff(df_a, df_b, "pk")
+        diff = fcd.compare(df_a, df_b, "pk")
     assert "Integer field types differ, comparing as Int64. count" in caplog.text
     assert "Integer field types differ, comparing as Int64. pk" in caplog.text
     assert len(diff["UNCHANGED"]) == 2
@@ -776,7 +786,7 @@ def test_common_int_dtype(dtype_a, dtype_b, expected):
     )
 
 
-def test_diff_to_gdb_integer_width_mismatch_stays_integer(tmp_path):
+def test_compare_files_integer_width_mismatch_stays_integer(tmp_path):
     """Int16 vs Int32 is compared (and written) as Int32 - not widened to
     Int64, which the .gdb diff layers would store as Float64."""
     df_a, df_b = _spatial_gdf(), _spatial_gdf()
@@ -787,13 +797,13 @@ def test_diff_to_gdb_integer_width_mismatch_stays_integer(tmp_path):
     df_a.to_file(path_a)
     df_b.to_file(path_b)
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(str(path_a), str(path_b), None, None, out_file, primary_key="pk")
+    fcd.compare_files(str(path_a), str(path_b), results_file=out_file, primary_key="pk")
     modified = pyogrio.read_dataframe(out_file, layer="MODIFIED_ATTR")
     assert modified["count_a"].dtype == "int32"
     assert modified["count_b"].dtype == "int32"
 
 
-def test_diff_to_gdb_int64_written_exactly(tmp_path):
+def test_compare_files_int64_written_exactly(tmp_path):
     """64-bit integers above 2**53 (not exactly representable as Float64) are
     written to every .gdb layer as Integer64, unchanged."""
     big = 2**53 + 1
@@ -805,14 +815,12 @@ def test_diff_to_gdb_int64_written_exactly(tmp_path):
     df_a.to_file(path_a)
     df_b.to_file(path_b)
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(
+    fcd.compare_files(
         str(path_a),
         str(path_b),
-        None,
-        None,
-        out_file,
+        results_file=out_file,
         primary_key="pk",
-        dump_inputs=True,
+        write_sources=True,
     )
     expected = {
         "NEW": [big + 6],
@@ -825,34 +833,34 @@ def test_diff_to_gdb_int64_written_exactly(tmp_path):
         assert pyogrio.read_dataframe(out_file, layer=layer)["pk"].tolist() == pks
 
 
-def test_gdf_diff_uint64_vs_signed_rejected():
+def test_compare_uint64_vs_signed_rejected():
     """No integer type holds both uint64 and a signed type - still raises."""
     df_a, df_b = _spatial_gdf(), _spatial_gdf()
     df_a["count"] = numpy.array([1, 2, 3], dtype="uint64")
     df_b["count"] = pandas.array([1, 2, 3], dtype="Int64")
     with pytest.raises(ValueError, match="Field types do not match"):
-        fcd.gdf_diff(df_a, df_b, "pk")
+        fcd.compare(df_a, df_b, "pk")
 
 
-def test_gdf_diff_unsigned_primary_key_width_mismatch():
+def test_compare_unsigned_primary_key_width_mismatch():
     """An unsigned primary key (eg from parquet) vs Int64 - results are joined
     back to the full-schema sources on the key, which must be widened there too.
     """
     df_a, df_b = _spatial_gdf(), _spatial_gdf()
     df_a["pk"] = df_a["pk"].astype("uint16")
     df_b["pk"] = pandas.array([1, 2, 4], dtype="Int64")
-    diff = fcd.gdf_diff(df_a, df_b, "pk")
+    diff = fcd.compare(df_a, df_b, "pk")
     assert diff["UNCHANGED"]["pk"].tolist() == [1, 2]
     assert diff["NEW"]["pk"].tolist() == [4]
     assert diff["DELETED"]["pk"].tolist() == [3]
 
 
-def test_gdf_diff_integer_width_mismatch_strict_types_rejected():
+def test_compare_integer_width_mismatch_strict_types_rejected():
     df_a, df_b = _spatial_gdf(), _spatial_gdf()
     df_a["count"] = pandas.array([1, 2, 3], dtype="Int32")
     df_b["count"] = pandas.array([1, 2, 3], dtype="Int64")
     with pytest.raises(ValueError, match="Field types do not match"):
-        fcd.gdf_diff(df_a, df_b, "pk", strict_types=True)
+        fcd.compare(df_a, df_b, "pk", strict_types=True)
 
 
 def test_validate_diff_inputs_integer_vs_float_rejected():
@@ -885,7 +893,7 @@ def test_single_vs_multipart_across_sources_unchanged():
     df_a = _spatial_gdf()
     df_b = _spatial_gdf()
     df_b["geometry"] = [MultiPoint([p]) for p in df_a.geometry]
-    diff = fcd.gdf_diff(df_a, df_b, "pk")
+    diff = fcd.compare(df_a, df_b, "pk")
     assert len(diff["UNCHANGED"]) == 3
     assert len(diff["MODIFIED_GEOM"]) == 0
 
@@ -897,23 +905,23 @@ def test_single_vs_multipart_no_promote_multi_modified():
     df_a = _spatial_gdf()
     df_b = _spatial_gdf()
     df_b["geometry"] = [MultiPoint([p]) for p in df_a.geometry]
-    diff = fcd.gdf_diff(df_a, df_b, "pk", promote_multi=False)
+    diff = fcd.compare(df_a, df_b, "pk", promote_multi=False)
     assert len(diff["UNCHANGED"]) == 0
     assert len(diff["MODIFIED_GEOM"]) == 3
 
 
-def test_gdf_diff_promote_multi_does_not_modify_inputs():
+def test_compare_promote_multi_does_not_modify_inputs():
     """Promotion happens on copies - the caller's dataframes keep their
     original geometries, so a second comparison of the same data is correct.
     See https://github.com/bcgov/FIT_changedetector/issues/146."""
     df_a = GeoDataFrame({"id": [1]}, geometry=[Point(0, 0)], crs="EPSG:3005")
     df_b = GeoDataFrame({"id": [1]}, geometry=[MultiPoint([(0, 0)])], crs="EPSG:3005")
-    diff = fcd.gdf_diff(df_a, df_b, "id")
+    diff = fcd.compare(df_a, df_b, "id")
     assert len(diff["UNCHANGED"]) == 1
     assert df_a.geometry.iloc[0].geom_type == "Point"
     assert df_b.geometry.iloc[0].geom_type == "MultiPoint"
 
-    diff = fcd.gdf_diff(df_a, df_b, "id", promote_multi=False)
+    diff = fcd.compare(df_a, df_b, "id", promote_multi=False)
     assert list(diff["MODIFIED_GEOM"]["id"]) == [1]
 
 
@@ -929,29 +937,27 @@ def _write_single_vs_multipart_sources(tmp_path):
     return str(path_a), str(path_b)
 
 
-def test_diff_to_json_no_promote_multi(tmp_path, capsys):
+def test_summary_no_promote_multi(tmp_path, capsys):
     path_a, path_b = _write_single_vs_multipart_sources(tmp_path)
-    fcd.diff_to_json(path_a, path_b, None, None, primary_key="pk")
+    _json_summary(path_a, path_b, primary_key="pk")
     assert json.loads(capsys.readouterr().out)["MODIFIED_GEOM"] == 0
-    fcd.diff_to_json(path_a, path_b, None, None, primary_key="pk", promote_multi=False)
+    _json_summary(path_a, path_b, primary_key="pk", promote_multi=False)
     assert json.loads(capsys.readouterr().out)["MODIFIED_GEOM"] == 1
 
 
-def test_diff_to_gdb_no_promote_multi_mixed_single_multipart(tmp_path):
+def test_compare_files_no_promote_multi_mixed_single_multipart(tmp_path):
     """With promote_multi=False, mixed single/multipart sources still write
     to .gdb (promoted to multipart on write), with the single vs multipart
     feature reported as MODIFIED_GEOM."""
     path_a, path_b = _write_single_vs_multipart_sources(tmp_path)
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(
+    fcd.compare_files(
         path_a,
         path_b,
-        None,
-        None,
-        out_file,
+        results_file=out_file,
         primary_key="pk",
         promote_multi=False,
-        dump_inputs=True,
+        write_sources=True,
     )
     assert len(geopandas.read_file(out_file, layer="MODIFIED_GEOM")) == 1
     source_b = geopandas.read_file(out_file, layer="source_b")
@@ -965,18 +971,18 @@ def test_mixed_single_multipart_with_other_base_type_promoted():
     df_b = _spatial_gdf()
     df_b.loc[1, "geometry"] = MultiPoint([(1, 1)])
     df_b.loc[2, "geometry"] = Polygon([(0, 0), (1, 0), (1, 1), (0, 0)])
-    diff = fcd.gdf_diff(df_a, df_b, "pk")
+    diff = fcd.compare(df_a, df_b, "pk")
     assert len(diff["UNCHANGED"]) == 2
     assert len(diff["MODIFIED_GEOM"]) == 1
 
 
-def test_gdf_diff_unsupported_geometry_type_rejected():
-    """Unsupported geometry types are rejected for direct gdf_diff() callers
+def test_compare_unsupported_geometry_type_rejected():
+    """Unsupported geometry types are rejected for direct compare() callers
     too, not just sources read via OGR (see _check_geometry_type)."""
     df_a, df_b = _spatial_gdf(), _spatial_gdf()
     df_b.loc[0, "geometry"] = GeometryCollection([Point(0, 0)])
     with pytest.raises(ValueError, match="GeometryCollection"):
-        fcd.gdf_diff(df_a, df_b, "pk")
+        fcd.compare(df_a, df_b, "pk")
 
 
 def _write_mixed_base_type_sources(tmp_path):
@@ -991,17 +997,17 @@ def _write_mixed_base_type_sources(tmp_path):
     return str(path_a), str(path_b)
 
 
-def test_diff_to_gdb_mixed_base_types_rejected(tmp_path):
+def test_compare_files_mixed_base_types_rejected(tmp_path):
     """A source mixing geometry base types (Point + Polygon) can't be written
-    to .gdb (one geometry type per layer), so diff_to_gdb rejects it."""
+    to .gdb (one geometry type per layer), so compare_files rejects it."""
     path_a, path_b = _write_mixed_base_type_sources(tmp_path)
     with pytest.raises(ValueError, match="mix geometry types"):
-        fcd.diff_to_gdb(
-            path_a, path_b, None, None, str(tmp_path / "out.gdb"), primary_key="pk"
+        fcd.compare_files(
+            path_a, path_b, results_file=str(tmp_path / "out.gdb"), primary_key="pk"
         )
 
 
-def test_diff_to_gdb_different_base_types_between_sources_rejected(tmp_path):
+def test_compare_files_different_base_types_between_sources_rejected(tmp_path):
     """Sources that are each a single, but different, base type (all points
     vs all polygons) are also rejected - some outputs (e.g. DUPLICATES)
     combine records from both sources into one .gdb layer."""
@@ -1014,21 +1020,19 @@ def test_diff_to_gdb_different_base_types_between_sources_rejected(tmp_path):
     df_a.to_file(path_a, driver="GeoJSON")
     df_b.to_file(path_b, driver="GeoJSON")
     with pytest.raises(ValueError, match="mix geometry types"):
-        fcd.diff_to_gdb(
+        fcd.compare_files(
             str(path_a),
             str(path_b),
-            None,
-            None,
-            str(tmp_path / "out.gdb"),
+            results_file=str(tmp_path / "out.gdb"),
             primary_key="pk",
         )
 
 
-def test_diff_to_json_mixed_base_types_allowed(tmp_path, capsys):
-    """Mixed base types are only rejected for .gdb output - diff_to_json
+def test_summary_mixed_base_types_allowed(tmp_path, capsys):
+    """Mixed base types are only rejected for .gdb output - the JSON summary
     reports the changed-type feature as a geometry modification."""
     path_a, path_b = _write_mixed_base_type_sources(tmp_path)
-    fcd.diff_to_json(path_a, path_b, None, None, primary_key="pk")
+    _json_summary(path_a, path_b, primary_key="pk")
     out = json.loads(capsys.readouterr().out)
     assert out["MODIFIED_GEOM"] == 1
 
@@ -1137,12 +1141,10 @@ def test_unsupported_geometry_type_rejected(tmp_path):
     gdf.to_file(path, driver="GeoJSON")
 
     with pytest.raises(ValueError, match="GeometryCollection"):
-        fcd.diff_to_gdb(
+        fcd.compare_files(
             str(path),
             "tests/data/parks_b.geojson",
-            None,
-            None,
-            str(tmp_path / "out.gdb"),
+            results_file=str(tmp_path / "out.gdb"),
             primary_key="id",
         )
 
@@ -1161,24 +1163,22 @@ def test_mixed_single_multipart_geometry_type_allowed(tmp_path):
     df_a.to_file(path_a, driver="GeoJSON")
     df_b.to_file(path_b, driver="GeoJSON")
 
-    fcd.diff_to_gdb(
+    fcd.compare_files(
         str(path_a),
         str(path_b),
-        None,
-        None,
-        str(tmp_path / "out.gdb"),
+        results_file=str(tmp_path / "out.gdb"),
         primary_key="id",
     )
 
 
-def test_diff_to_gdb_mixed_multipart_no_primary_key_writes_ok(tmp_path):
+def test_compare_files_mixed_multipart_no_primary_key_writes_ok(tmp_path):
     """Regression test for a real-world crash: a source mixing single/multipart
     geometries of the same base type (e.g. a shapefile with mostly LineString
-    plus a few MultiLineString features) must not crash diff_to_gdb when no
+    plus a few MultiLineString features) must not crash compare_files when no
     primary key is given.
 
-    With no primary key, diff_to_gdb hashes on geometry, which forces
-    dump_inputs - writing the (previously unpromoted) source_a/source_b
+    With no primary key, compare_files hashes on geometry, which forces
+    write_sources - writing the (previously unpromoted) source_a/source_b
     layers to .gdb. promote_to_multi was only applied to the internal
     comparison copies inside _validate_and_prepare_diff_inputs, not to these
     dumped layers (nor, for the same reason, to NEW/DELETED/MODIFIED_GEOM,
@@ -1210,8 +1210,8 @@ def test_diff_to_gdb_mixed_multipart_no_primary_key_writes_ok(tmp_path):
     df_b.to_file(path_b, driver="GeoJSON")
 
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(
-        str(path_a), str(path_b), None, None, out_file, hash_fields=["geometry"]
+    fcd.compare_files(
+        str(path_a), str(path_b), results_file=out_file, hash_fields=["geometry"]
     )
 
     # every layer written must be uniformly promoted to multipart - a real
@@ -1222,7 +1222,7 @@ def test_diff_to_gdb_mixed_multipart_no_primary_key_writes_ok(tmp_path):
         assert set(gdf.geom_type) <= {"MultiLineString"}
 
 
-def test_diff_to_gdb_uniform_singlepart_not_promoted(tmp_path):
+def test_compare_files_uniform_singlepart_not_promoted(tmp_path):
     """Confirms promotion is opt-in per the mixed-type check: a source with no
     multipart features at all (uniformly single-part in both sources) must
     not be promoted - output geometries stay Point, not MultiPoint.
@@ -1253,8 +1253,8 @@ def test_diff_to_gdb_uniform_singlepart_not_promoted(tmp_path):
     df_b.to_file(path_b, driver="GeoJSON")
 
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(
-        str(path_a), str(path_b), None, None, out_file, hash_fields=["geometry"]
+    fcd.compare_files(
+        str(path_a), str(path_b), results_file=out_file, hash_fields=["geometry"]
     )
 
     written_layers = pyogrio.list_layers(out_file)[:, 0]
@@ -1264,18 +1264,18 @@ def test_diff_to_gdb_uniform_singlepart_not_promoted(tmp_path):
         assert set(gdf.geom_type) <= {"Point"}
 
 
-def test_diff_to_gdb_duplicate_objectid_dropped(tmp_path):
+def test_compare_files_duplicate_objectid_dropped(tmp_path):
     """Regression test for a real-world crash: a source with a field literally
     named "objectid" containing duplicate values (a common case - it's often
     just the source's row order, not a stable identifier) must not crash
-    diff_to_gdb when no primary key is given.
+    compare_files when no primary key is given.
 
     GDAL's OpenFileGDB writer auto-maps a field named OBJECTID/FID/OID_
     (case-insensitive) to the layer's actual feature id rather than
     generating its own, so writing any output that retains such a field with
     duplicate values fails with "Cannot create feature of ID <n> because one
     already exists". fcd.id_fields must be dropped everywhere (comparison
-    copies, *_src copies, and the dump_inputs source_a/source_b layers), not
+    copies, *_src copies, and the write_sources source_a/source_b layers), not
     just from the attribute-comparison step.
     """
     df_a = GeoDataFrame(
@@ -1294,8 +1294,8 @@ def test_diff_to_gdb_duplicate_objectid_dropped(tmp_path):
     df_b.to_file(path_b, driver="GeoJSON")
 
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(
-        str(path_a), str(path_b), None, None, out_file, hash_fields=["geometry"]
+    fcd.compare_files(
+        str(path_a), str(path_b), results_file=out_file, hash_fields=["geometry"]
     )
 
     for layer in pyogrio.list_layers(out_file)[:, 0]:
@@ -1303,13 +1303,13 @@ def test_diff_to_gdb_duplicate_objectid_dropped(tmp_path):
         assert "objectid" not in [c.lower() for c in gdf.columns]
 
 
-def test_read_and_diff_id_field_kept_as_explicit_primary_key(tmp_path):
+def test_read_and_compare_id_field_kept_as_explicit_primary_key(tmp_path):
     """A field named OBJECTID/FID/OID_ is only auto-dropped when the caller
     hasn't asked for it - if explicitly used as the primary key (a reasonable
     choice when it happens to be unique in both sources), it must be kept for
     diffing.
 
-    Checked against the in-memory diff (via _read_and_diff directly) rather
+    Checked against the in-memory diff (via _read_and_compare directly) rather
     than a written .gdb: ESRI file geodatabases always treat a column named
     OBJECTID as the layer's own row id, never as regular attribute data - so
     even correctly-preserved-for-diffing "objectid" values wouldn't survive a
@@ -1331,11 +1331,11 @@ def test_read_and_diff_id_field_kept_as_explicit_primary_key(tmp_path):
     df_a.to_file(path_a, driver="GeoJSON")
     df_b.to_file(path_b, driver="GeoJSON")
 
-    diff, _, _, primary_key, _ = _read_and_diff(
+    diff, _, _, primary_key, _ = _read_and_compare(
         str(path_a),
         str(path_b),
-        layer_a=None,
-        layer_b=None,
+        table_a=None,
+        table_b=None,
         primary_key="objectid",
         fields=None,
         ignore_fields=None,
@@ -1351,8 +1351,8 @@ def test_read_and_diff_id_field_kept_as_explicit_primary_key(tmp_path):
     assert list(diff["MODIFIED_ATTR"]["objectid"]) == [2]
 
 
-def test_diff_to_gdb_no_primary_key_null_geometry(tmp_path):
-    """When no primary key is supplied, diff_to_gdb hashes on geometry to link
+def test_compare_files_no_primary_key_null_geometry(tmp_path):
+    """When no primary key is supplied, compare_files hashes on geometry to link
     records - a null geometry cannot be hashed on geometry alone, so with the default
     drop_null_geometry=True it must be dropped (with a warning) rather than
     raising, and simply excluded from the diff entirely (not reported under
@@ -1374,13 +1374,8 @@ def test_diff_to_gdb_no_primary_key_null_geometry(tmp_path):
     df_b.to_file(path_b, driver="GeoJSON")
 
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(
-        str(path_a),
-        str(path_b),
-        None,
-        None,
-        out_file,
-        hash_fields=["geometry"],
+    fcd.compare_files(
+        str(path_a), str(path_b), results_file=out_file, hash_fields=["geometry"]
     )
     # df_a's id=2 (Point(1,1)) has no geometry match in df_b -> deleted
     deleted = geopandas.read_file(out_file, layer="DELETED")
@@ -1389,7 +1384,7 @@ def test_diff_to_gdb_no_primary_key_null_geometry(tmp_path):
     new = geopandas.read_file(out_file, layer="NEW")
     assert list(new["id"]) == [3]
     # id=1 (Point(0,0), unchanged in both) is the only record with a
-    # comparable geometry in both sources - diff_to_gdb does not write an
+    # comparable geometry in both sources - compare_files does not write an
     # UNCHANGED layer at all, and (since id=1 is unchanged) no MODIFIED_*
     # layers either; df_a's id=3 and df_b's id=2 (both null geometry) are
     # dropped entirely rather than appearing anywhere, including the dumped
@@ -1400,7 +1395,7 @@ def test_diff_to_gdb_no_primary_key_null_geometry(tmp_path):
     assert sorted(geopandas.read_file(out_file, layer="source_b")["id"]) == [1, 3]
 
 
-def test_diff_to_gdb_no_primary_key_null_geometry_not_dropped_raises(tmp_path):
+def test_compare_files_no_primary_key_null_geometry_not_dropped_raises(tmp_path):
     """With drop_null_geometry=False and a geometry-only hash, a null geometry
     in either source has nothing to be keyed on and must raise rather than
     being silently dropped or crashing on a downstream operation.
@@ -1417,19 +1412,17 @@ def test_diff_to_gdb_no_primary_key_null_geometry_not_dropped_raises(tmp_path):
     with pytest.raises(
         ValueError, match="Cannot hash null geometries on geometry alone"
     ):
-        fcd.diff_to_gdb(
+        fcd.compare_files(
             str(path_a),
             str(path_b),
-            None,
-            None,
-            str(tmp_path / "out.gdb"),
+            results_file=str(tmp_path / "out.gdb"),
             hash_fields=["geometry"],
             drop_null_geometry=False,
         )
 
 
-def test_diff_to_gdb_allow_duplicates_writes_duplicates_layer(tmp_path):
-    """diff_to_gdb(allow_duplicates=True) writes dropped duplicate-primary-key
+def test_compare_files_allow_duplicates_writes_duplicates_layer(tmp_path):
+    """compare_files(allow_duplicates=True) writes dropped duplicate-primary-key
     records to a DUPLICATES layer in the output .gdb.
     """
     df_a = GeoDataFrame(
@@ -1448,12 +1441,10 @@ def test_diff_to_gdb_allow_duplicates_writes_duplicates_layer(tmp_path):
     df_b.to_file(path_b, driver="GeoJSON")
 
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(
+    fcd.compare_files(
         str(path_a),
         str(path_b),
-        None,
-        None,
-        out_file,
+        results_file=out_file,
         primary_key="id",
         allow_duplicates=True,
     )
@@ -1464,7 +1455,7 @@ def test_diff_to_gdb_allow_duplicates_writes_duplicates_layer(tmp_path):
     assert duplicates["_fcd_source_"].iloc[0] == "a"
 
 
-def test_diff_to_gdb_allow_duplicates_not_applied_to_geometry_only_hash(tmp_path):
+def test_compare_files_allow_duplicates_not_applied_to_geometry_only_hash(tmp_path):
     """allow_duplicates does not apply to a pure geometry hash (no primary key,
     no hash_fields): two records sharing a location aren't necessarily
     duplicates - they could be genuinely distinct features that happen to be
@@ -1488,18 +1479,16 @@ def test_diff_to_gdb_allow_duplicates_not_applied_to_geometry_only_hash(tmp_path
     df_b.to_file(path_b, driver="GeoJSON")
 
     with pytest.raises(ValueError, match="Duplicate geometries are present"):
-        fcd.diff_to_gdb(
+        fcd.compare_files(
             str(path_a),
             str(path_b),
-            None,
-            None,
-            str(tmp_path / "out.gdb"),
+            results_file=str(tmp_path / "out.gdb"),
             hash_fields=["geometry"],
             allow_duplicates=True,
         )
 
 
-def test_diff_to_gdb_allow_duplicates_hash_with_fields(tmp_path):
+def test_compare_files_allow_duplicates_hash_with_fields(tmp_path):
     """allow_duplicates does apply to a hash-generated primary key once at
     least one non-geometry field also contributes to the hash (via
     hash_fields) - a match on geometry AND an attribute is a much stronger
@@ -1521,12 +1510,10 @@ def test_diff_to_gdb_allow_duplicates_hash_with_fields(tmp_path):
     df_b.to_file(path_b, driver="GeoJSON")
 
     out_file = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(
+    fcd.compare_files(
         str(path_a),
         str(path_b),
-        None,
-        None,
-        out_file,
+        results_file=out_file,
         hash_fields=["cat", "geometry"],
         allow_duplicates=True,
     )
@@ -1536,13 +1523,13 @@ def test_diff_to_gdb_allow_duplicates_hash_with_fields(tmp_path):
     assert duplicates["_fcd_source_"].iloc[0] == "a"
 
 
-def test_diff_to_gdb_hash_with_fields_duplicate_without_allow_duplicates_raises(
+def test_compare_files_hash_with_fields_duplicate_without_allow_duplicates_raises(
     tmp_path,
 ):
-    """Mirror of test_diff_to_gdb_allow_duplicates_hash_with_fields: the same
+    """Mirror of test_compare_files_allow_duplicates_hash_with_fields: the same
     genuine attribute+geometry hash collision must still raise when
-    allow_duplicates is not set (the default) - through the full diff_to_gdb
-    pipeline (_read_and_diff -> add_hash_key -> gdf_diff), not just the
+    allow_duplicates is not set (the default) - through the full compare_files
+    pipeline (_read_and_compare -> add_hash_key -> compare), not just the
     isolated add_hash_key() unit covered by test_add_hash_key_hash_dups.
     """
     df_a = GeoDataFrame(
@@ -1563,17 +1550,15 @@ def test_diff_to_gdb_hash_with_fields_duplicate_without_allow_duplicates_raises(
     with pytest.raises(
         ValueError, match="Duplicate values for output hash are present"
     ):
-        fcd.diff_to_gdb(
+        fcd.compare_files(
             str(path_a),
             str(path_b),
-            None,
-            None,
-            str(tmp_path / "out.gdb"),
+            results_file=str(tmp_path / "out.gdb"),
             hash_fields=["cat", "geometry"],
         )
 
 
-def test_gdf_diff_single_vs_multipart_same_feature_unchanged():
+def test_compare_single_vs_multipart_same_feature_unchanged():
     """A feature that is single-part in one source and the equivalent
     multi-part in the other must be treated as unchanged, not rejected
     (geometry type mismatch) or spuriously flagged as modified.
@@ -1586,19 +1571,19 @@ def test_gdf_diff_single_vs_multipart_same_feature_unchanged():
         geometry=[MultiPoint([(0, 0)]), Point(5, 5)],
         crs="EPSG:3005",
     )
-    d = fcd.gdf_diff(df_a, df_b, primary_key="id")
+    d = fcd.compare(df_a, df_b, primary_key="id")
     assert len(d["UNCHANGED"]) == 2
     assert len(d["MODIFIED_GEOM"]) == 0
     assert len(d["MODIFIED_BOTH"]) == 0
 
 
-def test_gdf_diff_options_are_keyword_only():
+def test_compare_options_are_keyword_only():
     """fields/ignore_fields/.../allow_duplicates must not be passable
-    positionally - gdf_diff has many same-typed options in a row (two
+    positionally - compare has many same-typed options in a row (two
     strings, several bools), so a transposed pair (e.g. suffix_a/suffix_b)
     would fail silently rather than raise if positional calls were allowed."""
     with pytest.raises(TypeError):
-        fcd.gdf_diff(
+        fcd.compare(
             GeoDataFrame({"id": [1]}, geometry=[Point(0, 0)]),
             GeoDataFrame({"id": [1]}, geometry=[Point(0, 0)]),
             "id",
@@ -1606,34 +1591,27 @@ def test_gdf_diff_options_are_keyword_only():
         )
 
 
-def test_diff_to_json_and_diff_to_gdb_options_are_keyword_only():
-    """Same as test_gdf_diff_options_are_keyword_only, for the public
-    diff_to_json/diff_to_gdb entry points and the _read_and_diff helper they
-    share - see github.com/bcgov/FIT_changedetector for the crs/hash_key
-    (both plain strings) transposition this guards against."""
+def test_compare_files_options_are_keyword_only():
+    """Same as test_compare_options_are_keyword_only, for compare_files and the
+    _read_and_compare helper it uses - see github.com/bcgov/FIT_changedetector
+    for the crs/hash_key (both plain strings) transposition this guards against."""
     with pytest.raises(TypeError):
-        fcd.diff_to_json(
+        fcd.compare_files(
             "tests/data/parks_a.geojson",
             "tests/data/parks_b.geojson",
-            None,
-            None,
-            "id",  # primary_key, passed positionally - must raise
+            None,  # table_a, passed positionally - must raise
         )
     with pytest.raises(TypeError):
-        fcd.diff_to_gdb(
+        _read_and_compare(
             "tests/data/parks_a.geojson",
             "tests/data/parks_b.geojson",
-            None,
-            None,
-            "out.gdb",
-            "id",  # primary_key, passed positionally - must raise
+            None,  # table_a, passed positionally - must raise
         )
+
+
+def test_add_hash_key_options_are_keyword_only(gdf):
     with pytest.raises(TypeError):
-        _read_and_diff(
-            "tests/data/parks_a.geojson",
-            "tests/data/parks_b.geojson",
-            None,  # layer_a, passed positionally - must raise
-        )
+        fcd.add_hash_key(gdf, "h", ["col2"])  # fields, passed positionally
 
 
 def test_add_hash_key_geometry_without_crs_raises(gdf):
@@ -1649,69 +1627,63 @@ def test_add_hash_key_attributes_only_without_crs(gdf):
     assert df["test_hash"].is_unique
 
 
-def test_gdf_diff_geographic_default_precision_adjusted(caplog):
+def test_compare_geographic_default_precision_adjusted(caplog):
     # default 0.01 precision on data in degrees is ~1km - adjusted, as for
     # add_hash_key, so a ~500m move is detected
     df_a = GeoDataFrame({"id": [1]}, geometry=[Point(-123, 49)], crs="EPSG:4326")
     df_b = GeoDataFrame({"id": [1]}, geometry=[Point(-123.005, 49)], crs="EPSG:4326")
-    d = fcd.gdf_diff(df_a, df_b, "id")
+    d = fcd.compare(df_a, df_b, "id")
     assert len(d["MODIFIED_GEOM"]) == 1
     assert len(d["UNCHANGED"]) == 0
     assert "Adjusting to .0000001 degrees" in caplog.text
 
 
-def test_gdf_diff_geographic_explicit_precision_used_as_is():
+def test_compare_geographic_explicit_precision_used_as_is():
     df_a = GeoDataFrame({"id": [1]}, geometry=[Point(-123, 49)], crs="EPSG:4326")
     df_b = GeoDataFrame({"id": [1]}, geometry=[Point(-123.005, 49)], crs="EPSG:4326")
-    d = fcd.gdf_diff(df_a, df_b, "id", precision=0.1)
+    d = fcd.compare(df_a, df_b, "id", precision=0.1)
     assert len(d["UNCHANGED"]) == 1
 
 
-def test_gdf_diff_non_spatial_with_fields():
+def test_compare_non_spatial_with_fields():
     df_a = pandas.DataFrame({"id": [1, 2], "x": ["a", "b"], "y": [1, 2]})
     df_b = pandas.DataFrame({"id": [1, 2], "x": ["a", "c"], "y": [9, 2]})
-    d = fcd.gdf_diff(df_a, df_b, "id", fields=["x"])
+    d = fcd.compare(df_a, df_b, "id", fields=["x"])
     assert d["MODIFIED_ATTR"]["id"].tolist() == [2]
     assert len(d["UNCHANGED"]) == 1
 
 
-def test_diff_to_gdb_rejects_non_gdb_out_file(tmp_path):
+def test_compare_files_rejects_non_gdb_out_file(tmp_path):
     # an existing output is removed before writing - never remove something
-    # that isn't a .gdb
+    # that isn't a .gdb or .gpkg
     out = tmp_path / "data"
     out.mkdir()
     (out / "keep.txt").write_text("keep")
-    with pytest.raises(ValueError, match="must have a .gdb extension"):
-        fcd.diff_to_gdb(
+    with pytest.raises(ValueError, match="must have a .gdb or .gpkg extension"):
+        fcd.compare_files(
             "tests/data/parks_a.geojson",
             "tests/data/parks_b.geojson",
-            None,
-            None,
-            str(out),
+            results_file=str(out),
             primary_key="id",
         )
     assert (out / "keep.txt").exists()
 
 
-def test_diff_to_gdb_no_changes_removes_previous_output(tmp_path, caplog):
+def test_compare_files_no_changes_removes_previous_output(tmp_path, caplog):
     out = str(tmp_path / "out.gdb")
-    fcd.diff_to_gdb(
+    fcd.compare_files(
         "tests/data/parks_a.geojson",
         "tests/data/parks_b.geojson",
-        None,
-        None,
-        out,
+        results_file=out,
         primary_key="id",
     )
     assert os.path.exists(out)
     # identical sources: nothing to write, and the previous (now stale)
     # output is removed rather than left looking like this run's result
-    fcd.diff_to_gdb(
+    fcd.compare_files(
         "tests/data/parks_a.geojson",
         "tests/data/parks_a.geojson",
-        None,
-        None,
-        out,
+        results_file=out,
         primary_key="id",
     )
     assert not os.path.exists(out)
@@ -1732,14 +1704,14 @@ def test_hash_record_encoding():
 def test_add_hash_key_delimiter_in_values_no_collision():
     """("a|b", "c") and ("a", "b|c") used to both hash "a|b|c"."""
     df = pandas.DataFrame({"p": ["a|b", "a"], "q": ["c", "b|c"]})
-    out = fcd.add_hash_key(df, "h", ["p", "q"])
+    out = fcd.add_hash_key(df, "h", fields=["p", "q"])
     assert out["h"].is_unique
 
 
 def test_add_hash_key_null_distinct_from_null_text():
     """A null and the text "NULL" used to hash the same."""
     df = pandas.DataFrame({"p": pandas.array([None, "NULL"], dtype="string")})
-    out = fcd.add_hash_key(df, "h", ["p"])
+    out = fcd.add_hash_key(df, "h", fields=["p"])
     assert out["h"].is_unique
 
 
@@ -1760,7 +1732,7 @@ def _pk_sources(tmp_path, pk_a, pk_b, changed=2):
 
 
 @pytest.mark.parametrize("source", ["a", "b"])
-def test_gdf_diff_null_primary_key_raises(source):
+def test_compare_null_primary_key_raises(source):
     keys = {"a": pandas.array([1, 2, 3], dtype="Int64")}
     keys["b"] = keys["a"].copy()
     keys[source] = pandas.array([1, 2, None], dtype="Int64")
@@ -1770,10 +1742,10 @@ def test_gdf_diff_null_primary_key_raises(source):
         ValueError,
         match=f"Primary key pk has 1 null value\\(s\\) in dataframe {source}",
     ):
-        fcd.gdf_diff(df_a, df_b, "pk")
+        fcd.compare(df_a, df_b, "pk")
 
 
-def test_diff_to_json_null_primary_key_raises_without_writing(tmp_path):
+def test_summary_null_primary_key_raises_without_writing(tmp_path):
     """A null key in a changed record used to fail mid-write (pd.NA isn't JSON
     serializable), leaving a truncated file - now rejected before anything is
     written."""
@@ -1781,25 +1753,23 @@ def test_diff_to_json_null_primary_key_raises_without_writing(tmp_path):
     file_a, file_b = _pk_sources(tmp_path, pk, pk)
     out = tmp_path / "out.json"
     with pytest.raises(ValueError, match="null value"):
-        fcd.diff_to_json(
-            file_a, file_b, None, None, primary_key="pk", out_file=str(out)
-        )
+        _json_summary(file_a, file_b, primary_key="pk", out_file=str(out))
     assert not out.exists()
 
 
-def test_diff_to_json_datetime_primary_key(tmp_path):
+def test_summary_datetime_primary_key(tmp_path):
     """Datetime keys are written as ISO 8601 strings (Timestamp isn't JSON
     serializable)."""
     # naive, as datetimes read from most source files are
     pk = [datetime.datetime(2024, 1, day, 12) for day in (1, 2, 3)]  # noqa: DTZ001
     file_a, file_b = _pk_sources(tmp_path, pk, pk)
     out = tmp_path / "out.json"
-    fcd.diff_to_json(file_a, file_b, None, None, primary_key="pk", out_file=str(out))
+    _json_summary(file_a, file_b, primary_key="pk", out_file=str(out))
     summary = json.loads(out.read_text())
     assert summary["keys"]["MODIFIED_ATTR"] == ["2024-01-03T12:00:00"]
 
 
-def test_diff_to_json_unserializable_key_writes_nothing(tmp_path, monkeypatch):
+def test_summary_unserializable_key_writes_nothing(tmp_path, monkeypatch):
     """The summary is serialized in full before the file is opened, so a key
     that can't be written leaves no partial file behind."""
     diff = {
@@ -1809,12 +1779,12 @@ def test_diff_to_json_unserializable_key_writes_nothing(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(
         fcd.changedetector,
-        "_read_and_diff",
+        "_read_and_compare",
         lambda *args, **kwargs: (diff, None, None, "pk", False),
     )
     out = tmp_path / "out.json"
     with pytest.raises(TypeError, match="can't be written to JSON"):
-        fcd.diff_to_json("a", "b", None, None, primary_key="pk", out_file=str(out))
+        _json_summary("a", "b", primary_key="pk", out_file=str(out))
     assert not out.exists()
 
 
@@ -1865,7 +1835,7 @@ def test_drop_identical_keeps_only_records_that_differ():
     assert sorted(b.index) == [4, 5, 6, 8]
 
 
-def test_gdf_diff_skipping_identical_records_same_result():
+def test_compare_skipping_identical_records_same_result():
     """Records skipped as identical are reported UNCHANGED, and records that
     are equal only within precision or after normalizing still are too"""
     df_a = GeoDataFrame(
@@ -1892,7 +1862,7 @@ def test_gdf_diff_skipping_identical_records_same_result():
         ],
         crs=3005,
     )
-    diff = fcd.gdf_diff(df_a, df_b, "id")
+    diff = fcd.compare(df_a, df_b, "id")
     assert sorted(diff["UNCHANGED"]["id"]) == [1, 3, 4]
     assert list(diff["MODIFIED_ATTR"]["id"]) == [2]
     assert list(diff["MODIFIED_BOTH"]["id"]) == [5]
@@ -1900,15 +1870,15 @@ def test_gdf_diff_skipping_identical_records_same_result():
     assert list(diff["NEW"]["id"]) == [7]
     assert list(diff["DELETED"]["id"]) == [6]
     # at 0.1mm precision, id 4 (moved 1mm in y) is a geometry change
-    diff = fcd.gdf_diff(df_a, df_b, "id", precision=0.0001)
+    diff = fcd.compare(df_a, df_b, "id", precision=0.0001)
     assert list(diff["MODIFIED_GEOM"]["id"]) == [4]
 
 
-def test_gdf_diff_all_identical():
+def test_compare_all_identical():
     df = GeoDataFrame(
         {"id": [1, 2], "v": ["x", "y"]}, geometry=[Point(0, 0), None], crs=3005
     )
-    diff = fcd.gdf_diff(df, df.copy(), "id")
+    diff = fcd.compare(df, df.copy(), "id")
     assert sorted(diff["UNCHANGED"]["id"]) == [1, 2]
     for key in ("NEW", "DELETED", "MODIFIED_ATTR", "MODIFIED_GEOM", "MODIFIED_BOTH"):
         assert len(diff[key]) == 0
@@ -1916,7 +1886,7 @@ def test_gdf_diff_all_identical():
 
 # shapely warns when building a geometry with a NaN coordinate
 @pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning")
-def test_gdf_diff_nan_coordinates_identical_unchanged():
+def test_compare_nan_coordinates_identical_unchanged():
     """A geometry with a NaN coordinate, identical in both sources, is UNCHANGED.
     Before #162 it was MODIFIED_GEOM, as equals_exact never treats NaN as equal;
     equals_identical does"""
@@ -1927,7 +1897,7 @@ def test_gdf_diff_nan_coordinates_identical_unchanged():
     df_b = GeoDataFrame(
         {"id": [1, 2], "v": ["x", "Y"]}, geometry=[line, line], crs=3005
     )
-    diff = fcd.gdf_diff(df_a, df_b, "id")
+    diff = fcd.compare(df_a, df_b, "id")
     # id 1 is dropped as identical before the merge; id 2 (attribute change)
     # reaches the geometry comparison, where its geometry is equal
     assert list(diff["UNCHANGED"]["id"]) == [1]
@@ -1972,12 +1942,12 @@ def test_validate_duplicates_dropped_with_cast_and_renamed_geometry():
     assert numpy.shares_memory(
         numpy.asarray(a["geometry"].array), numpy.asarray(a_src["geom"].array)
     )
-    diff = fcd.gdf_diff(df_a, df_b, "id", allow_duplicates=True)
+    diff = fcd.compare(df_a, df_b, "id", allow_duplicates=True)
     assert sorted(diff["UNCHANGED"]["id"]) == [1, 2]
     assert sorted(diff["DUPLICATES"]["v"]) == ["x2", "y2"]
 
 
-def test_gdf_diff_unchanged_keeps_source_dtypes_with_additions():
+def test_compare_unchanged_keeps_source_dtypes_with_additions():
     """UNCHANGED keeps the source's column types when there are NEW records.
     It used to be built with an outer merge against the change keys, which
     turned int64 columns into float64 and bool into object whenever there was
@@ -1992,9 +1962,78 @@ def test_gdf_diff_unchanged_keeps_source_dtypes_with_additions():
         geometry=[Point(0, 0), Point(1, 1), Point(2, 2)],
         crs=3005,
     )
-    diff = fcd.gdf_diff(df_a, df_b, "id")
+    diff = fcd.compare(df_a, df_b, "id")
     assert list(diff["NEW"]["id"]) == [3]
     unchanged = diff["UNCHANGED"]
     assert list(unchanged["id"]) == [1, 2]
     assert unchanged["n"].dtype == "int64"
     assert unchanged["flag"].dtype == "bool"
+
+
+def test_compare_files_returns_results(tmp_path):
+    """compare_files returns the results, with or without writing them"""
+    results = fcd.compare_files(
+        "tests/data/parks_a.geojson", "tests/data/parks_b.geojson", primary_key="id"
+    )
+    assert len(results["MODIFIED_ATTR"]) == 4
+    out = tmp_path / "out.gpkg"
+    written = fcd.compare_files(
+        "tests/data/parks_a.geojson",
+        "tests/data/parks_b.geojson",
+        primary_key="id",
+        results_file=str(out),
+    )
+    assert len(written["MODIFIED_ATTR"]) == 4
+    assert len(geopandas.read_file(out, layer="MODIFIED_ATTR")) == 4
+    # UNCHANGED is returned, but not written
+    assert len(written["UNCHANGED"]) == 1
+    assert "UNCHANGED" not in [t[0] for t in pyogrio.list_layers(out)]
+
+
+def test_compare_files_gpkg_mixed_base_types_allowed(tmp_path):
+    """Unlike .gdb, a .gpkg table can hold more than one geometry type"""
+    path_a, path_b = _write_mixed_base_type_sources(tmp_path)
+    out = tmp_path / "out.gpkg"
+    fcd.compare_files(
+        path_a, path_b, primary_key="pk", results_file=str(out), write_sources=True
+    )
+    assert len(geopandas.read_file(out, layer="MODIFIED_GEOM")) == 1
+    layers = [t[0] for t in pyogrio.list_layers(out)]
+    assert "source_a" in layers and "source_b" in layers
+
+
+def test_compare_files_gpkg_replaces_existing_file(tmp_path):
+    out = tmp_path / "out.gpkg"
+    out.write_text("not a geopackage")
+    fcd.compare_files(
+        "tests/data/parks_a.geojson",
+        "tests/data/parks_b.geojson",
+        primary_key="id",
+        results_file=str(out),
+    )
+    assert len(geopandas.read_file(out, layer="MODIFIED_ATTR")) == 4
+
+
+def test_compare_files_gpkg_folder_not_removed(tmp_path):
+    """A folder named like a .gpkg is never removed"""
+    out = tmp_path / "out.gpkg"
+    out.mkdir()
+    (out / "keep.txt").write_text("keep")
+    with pytest.raises(OSError):
+        fcd.compare_files(
+            "tests/data/parks_a.geojson",
+            "tests/data/parks_b.geojson",
+            primary_key="id",
+            results_file=str(out),
+        )
+    assert (out / "keep.txt").exists()
+
+
+def test_compare_files_write_sources_needs_results_file():
+    with pytest.raises(ValueError, match="write_sources needs a results_file"):
+        fcd.compare_files(
+            "tests/data/parks_a.geojson",
+            "tests/data/parks_b.geojson",
+            primary_key="id",
+            write_sources=True,
+        )

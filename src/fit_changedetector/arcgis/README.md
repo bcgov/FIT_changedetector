@@ -2,8 +2,8 @@
 
 Two script tools wrap the `changedetector` CLI (see the [main README](../../../README.md) for what the CLI itself does):
 
-- `changedetector_diff2json.py` - wraps `diff`, prints a JSON summary
-- `changedetector_diff2gdb.py` - wraps `diff2gdb`, writes results to a .gdb
+- `changedetector_diff2json.py` - wraps `compare`, writes a JSON summary
+- `changedetector_diff2gdb.py` - wraps `compare --results-file`, writes results to a .gdb
 
 Both require `changedetector_common.py` (shared logic - subprocess invocation, logging, CLI arg building) alongside them. All of these scripts, plus `changedetector_toolvalidator.py`, ship inside the `fit_changedetector` package itself, in this folder. Each tool's Script File points at the copy installed in a dedicated Python environment (venv), and the tool runs the CLI as a subprocess using that same venv's Python - never inside ArcGIS Pro's own Python.
 
@@ -116,7 +116,7 @@ Parameters 0-12 are identical for both tools. Each tool then adds its own tail, 
 | 11 | drop_null_geometry | Boolean | Optional |
 | 12 | allow_duplicates | Boolean | Optional |
 
-`changedetector_diff2json.py` (`diff`):
+`changedetector_diff2json.py` (`compare`):
 
 | # | Name | Suggested type | Required |
 |---|------|-----------------|----------|
@@ -124,7 +124,7 @@ Parameters 0-12 are identical for both tools. Each tool then adds its own tail, 
 | 14 | debug | Boolean | Optional |
 | 15 | out_file | File, **Derived**, Output | - |
 
-`changedetector_diff2gdb.py` (`diff2gdb`):
+`changedetector_diff2gdb.py` (`compare --results-file`):
 
 | # | Name | Suggested type | Required |
 |---|------|-----------------|----------|
@@ -166,7 +166,7 @@ The script reads the text below from this README, which is installed alongside i
 
 **Description:** Compares an original and a new feature class - matched by primary key if one is given, otherwise by a generated hash key - and classifies every record as NEW, DELETED, UNCHANGED, MODIFIED_ATTR (attributes only), MODIFIED_GEOM (geometry only), or MODIFIED_BOTH. Writes a JSON file listing record counts per category, plus the primary key value(s) present in each category except UNCHANGED (a Duplicates category is added if duplicate primary keys are allowed). No spatial output is produced - use "Change Detector - Diff to GDB" instead if you need the actual changed features written out.
 
-**Usage:** Wraps the `changedetector diff` command-line tool. Runs the CLI with the Python of the `fit_changedetector` environment it is installed in, rather than inside ArcGIS Pro's own Python (see the README alongside the tool scripts, in the fit_changedetector package's arcgis folder). Original and New Feature Class are matched by primary key if one is supplied; otherwise records are matched by a hash key generated from Fields to Include in Hash (required in that case - include the geometry field to match by geometry). There is no parameter for overriding the coordinate reference system used when hashing - geometries are hashed in their native CRS. Leave Output File Name blank to auto-generate a timestamped file name.
+**Usage:** Wraps the `changedetector compare` command-line tool, writing its JSON summary. Runs the CLI with the Python of the `fit_changedetector` environment it is installed in, rather than inside ArcGIS Pro's own Python (see the README alongside the tool scripts, in the fit_changedetector package's arcgis folder). Original and New Feature Class are matched by primary key if one is supplied; otherwise records are matched by a hash key generated from Fields to Include in Hash (required in that case - include the geometry field to match by geometry). There is no parameter for overriding the coordinate reference system used when hashing - geometries are hashed in their native CRS. Leave Output File Name blank to auto-generate a timestamped file name.
 
 **Syntax:**
 - **Original Feature Class** (`original_fc`) - The "before" dataset to compare.
@@ -192,7 +192,7 @@ The script reads the text below from this README, which is installed alongside i
 
 **Description:** Compares an original and a new feature class - matched by primary key if one is given, otherwise by a generated hash key - and writes the results to a new file geodatabase, one layer per category of change: NEW, DELETED, MODIFIED_ATTR (attributes only), MODIFIED_GEOM (geometry only), MODIFIED_BOTH, and DUPLICATES (if duplicate primary keys are allowed). Optionally also writes copies of the two input layers, with the hash key added, for reference. Use "Change Detector - Diff (JSON Summary)" instead if you just need a quick count/summary without spatial output.
 
-**Usage:** Wraps the `changedetector diff2gdb` command-line tool. Runs the CLI with the Python of the `fit_changedetector` environment it is installed in, rather than inside ArcGIS Pro's own Python (see the README alongside the tool scripts, in the fit_changedetector package's arcgis folder). Original and New Feature Class are matched by primary key if one is supplied; otherwise records are matched by a hash key generated from Fields to Include in Hash (required in that case - include the geometry field to match by geometry). Writes results as separate layers - NEW, DELETED, MODIFIED_ATTR, MODIFIED_GEOM, MODIFIED_BOTH, and DUPLICATES if duplicates are allowed - in a new file geodatabase. There is no parameter for overriding the coordinate reference system used when hashing - geometries are hashed in their native CRS. Leave Output File Name blank to auto-generate a timestamped name.
+**Usage:** Wraps the `changedetector compare` command-line tool, writing its results to a file geodatabase. Runs the CLI with the Python of the `fit_changedetector` environment it is installed in, rather than inside ArcGIS Pro's own Python (see the README alongside the tool scripts, in the fit_changedetector package's arcgis folder). Original and New Feature Class are matched by primary key if one is supplied; otherwise records are matched by a hash key generated from Fields to Include in Hash (required in that case - include the geometry field to match by geometry). Writes results as separate tables - NEW, DELETED, MODIFIED_ATTR, MODIFIED_GEOM, MODIFIED_BOTH, and DUPLICATES if duplicates are allowed - in a new file geodatabase. There is no parameter for overriding the coordinate reference system used when hashing - geometries are hashed in their native CRS. Leave Output File Name blank to auto-generate a timestamped name.
 
 **Syntax:** same as diff2json for the parameters below, plus Dump Input Layers:
 - **Original Feature Class** (`original_fc`), **New Feature Class** (`new_fc`), **Output Folder** (`out_folder`), **Fields to Include in Hash** (`hash_fields`), **Fields to Compare** (`fields`), **Fields to Ignore** (`ignore_fields`), **Coordinate Precision** (`precision`), **Hash Key** (`hash_key`), **Suffix - Original** (`suffix_a`), **Suffix - New** (`suffix_b`), **Drop Null Geometry** (`drop_null_geometry`) - as in diff2json above.

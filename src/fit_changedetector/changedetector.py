@@ -5,7 +5,6 @@ import logging
 import os
 import shutil
 import sys
-from datetime import datetime
 
 import geopandas
 import numpy
@@ -119,7 +118,7 @@ def _cast_parquet_int_dtypes(df, path):
 
     The parquet equivalent of _cast_dtypes: without pandas metadata in the file
     (eg parquet written by GDAL or duckdb), geopandas.read_parquet() reads an integer
-    column containing nulls as float64 - which then fails gdf_diff's dtype check
+    column containing nulls as float64 - which then fails compare()'s dtype check
     against the same field from another source.
     """
     for field in pyarrow.parquet.read_schema(path):
@@ -136,7 +135,7 @@ def _normalize_string_dtypes(df):
     geopandas.read_parquet() and _cast_dtypes() (OGR string fields) can produce
     different StringDtype storage variants for equivalent string columns (e.g.
     pandas 3's default arrow-backed variant vs. the classic one) - these compare
-    unequal in gdf_diff's dtype check despite being equivalent, so normalize to
+    unequal in compare()'s dtype check despite being equivalent, so normalize to
     one consistent spelling regardless of source format.
     """
     for col in df.columns:
@@ -145,11 +144,11 @@ def _normalize_string_dtypes(df):
     return df
 
 
-def _read_source(path, layer, label):
-    """Read a diff_to_gdb()/diff_to_json() source, casting dtypes as per _cast_dtypes.
+def _read_source(path, table, label):
+    """Read a compare_files() source, casting dtypes as per _cast_dtypes.
 
-    A path of "-" reads GeoJSON from stdin instead of a file (no layer support,
-    since a stream has no concept of multiple layers). A .parquet/.geoparquet path
+    A path of "-" reads GeoJSON from stdin instead of a file (no table support,
+    since a stream has no concept of multiple tables). A .parquet/.geoparquet path
     reads via geopandas.read_parquet() (pyarrow) instead of the OGR-based
     geopandas.read_file() - GDAL's Parquet driver is optional (requires GDAL built
     with Apache Arrow), and the GDAL bundled in pyogrio's wheels is built without it.
@@ -159,9 +158,9 @@ def _read_source(path, layer, label):
     _normalize_string_dtypes).
     """
     if path == "-":
-        if layer:
+        if table:
             raise ValueError(
-                f"--layer-{label} cannot be used when reading source {label} from stdin"
+                f"table_{label} cannot be used when reading source {label} from stdin"
             )
         data = sys.stdin.buffer.read()
         df = _cast_dtypes(
@@ -169,14 +168,14 @@ def _read_source(path, layer, label):
         )
         return df, "stdin"
     if path.lower().endswith(_PARQUET_EXTENSIONS):
-        if layer:
+        if table:
             raise ValueError(
-                f"--layer-{label} cannot be used when reading source {label} from parquet"
+                f"table_{label} cannot be used when reading source {label} from parquet"
             )
         df = _cast_parquet_int_dtypes(geopandas.read_parquet(path), path)
         return _normalize_string_dtypes(df), path
-    src = os.path.join(path, layer or "")
-    df = _cast_dtypes(geopandas.read_file(path, layer=layer), path, layer, src=src)
+    src = os.path.join(path, table or "")
+    df = _cast_dtypes(geopandas.read_file(path, layer=table), path, table, src=src)
     return df, src
 
 
@@ -209,7 +208,7 @@ def _check_geom_types(df, label):
 
     Complements _check_geometry_type (source layer metadata, the only place
     curves are still detectable - GDAL linearizes them on read) by checking the
-    geometries themselves, so gdf_diff() callers and parquet sources are covered
+    geometries themselves, so compare() callers and parquet sources are covered
     too.
     """
     unsupported = _geom_types(df) - _SUPPORTED_GEOMETRY_TYPES
@@ -252,7 +251,7 @@ def _prepare_sources(
     - promote mixed single/multipart geometries (unless not promote_multi)
     - drop ESRI-reserved id fields not in keep_fields
 
-    Shared by _read_and_diff() and _validate_and_prepare_diff_inputs()
+    Shared by _read_and_compare() and _validate_and_prepare_diff_inputs()
 
     keep_fields is a set of upper-cased field names to exclude from the
     id-field drop even if they match fcd.id_fields - e.g. a caller-chosen
@@ -318,6 +317,7 @@ def _hash_record(values):
 def add_hash_key(
     df,
     new_field,
+    *,
     fields: list,
     drop_null_geometry=None,
     allow_duplicates=False,
@@ -461,7 +461,7 @@ def add_hash_key(
     # one record shares a location, so the comparison itself becomes
     # unreliable. allow_duplicates only applies once at least one non-geometry
     # field also contributes to the hash (or is used directly as
-    # primary_key), since that gives gdf_diff a much more solid basis for
+    # primary_key), since that gives compare() a much more solid basis for
     # pairing records across datasets.
     hash_is_geometry_only = hash_fields == ["_geometry_normalized_"]
     if len(df) != len(df[new_field].drop_duplicates()) and (
@@ -506,7 +506,7 @@ def _drop_duplicate_keys(df_src, primary_key, label, allow_duplicates):
 
 
 def _comparison_frame(df_src, fields, casts, spatial):
-    """Make the frame that gdf_diff compares from a full-schema source.
+    """Make the frame compare() works on from a full-schema source.
 
     Each source is kept twice: the full-schema source (all columns, original
     names), used to build the outputs, and the comparison frame. This makes the
@@ -544,7 +544,7 @@ def _validate_and_prepare_diff_inputs(
     promote_multi=True,
     strict_types=False,
 ):
-    """Validate df_a/df_b are comparable and prepare them for gdf_diff.
+    """Validate df_a/df_b are comparable and prepare them for compare().
 
     Checks: valid precision, primary key present/unique (unless allow_duplicates)
     in both datasets and not also an ignore_field, fields provided (if any) common
@@ -567,7 +567,7 @@ def _validate_and_prepare_diff_inputs(
 
     Returns (df_a, df_b, df_a_src, df_b_src, fields, spatial, duplicates_a,
     duplicates_b), where df_a/df_b are filtered to the resolved fields,
-    df_a_src/df_b_src are unfiltered copies retained by gdf_diff for
+    df_a_src/df_b_src are unfiltered copies retained by compare() for
     rebuilding full-schema outputs later, and duplicates_a/duplicates_b are
     the (unfiltered schema) records dropped from df_a_src/df_b_src due to a
     duplicated primary key (empty if allow_duplicates was not needed).
@@ -609,8 +609,8 @@ def _validate_and_prepare_diff_inputs(
     # fields - see _prepare_sources. Must happen before the df_a_src/df_b_src
     # copy below, since those (used to rebuild full-schema NEW/DELETED/
     # MODIFIED_GEOM outputs) need the same fix, not just the comparison-only
-    # df_a/df_b. (When called via _read_and_diff, its own df_a/df_b already
-    # went through this, so it's a no-op here; it still matters for gdf_diff()
+    # df_a/df_b. (When called via _read_and_compare, its own df_a/df_b already
+    # went through this, so it's a no-op here; it still matters for compare()
     # called directly with raw/mixed-type input.)
     keep_fields = {primary_key.upper()} | {f.upper() for f in fields}
     df_a, df_b = _prepare_sources(df_a, df_b, keep_fields, promote_multi=promote_multi)
@@ -741,15 +741,15 @@ def _validate_and_prepare_diff_inputs(
 
 
 def _drop_identical(df_a, df_b, spatial):
-    """Drop records that are identical in df_a and df_b, before gdf_diff compares.
+    """Drop records that are identical in df_a and df_b, before compare() works on them.
 
     df_a and df_b are indexed by a unique primary key and have the same columns.
     A record is identical when its key is in both, every attribute is equal
     (nulls equal to nulls, as in DataFrame.compare) and its geometry is
     identical coordinate for coordinate (shapely.equals_identical), or missing
-    in both. Such a record always passes gdf_diff's attribute compare and its
+    in both. Such a record always passes compare()'s attribute comparison and its
     geom_equals_exact check at any precision, so dropping it changes no result:
-    gdf_diff reports every record of df_a that it does not find changed as
+    compare reports every record of df_a that it does not find changed as
     UNCHANGED. Skipping them saves the merge, compare and normalize work (and
     memory) on records that have not changed (#162).
 
@@ -790,7 +790,7 @@ def _drop_identical(df_a, df_b, spatial):
     return df_a[keep_a], df_b[keep_b]
 
 
-def gdf_diff(
+def compare(
     df_a: geopandas.GeoDataFrame,
     df_b: geopandas.GeoDataFrame,
     primary_key: str,
@@ -800,13 +800,12 @@ def gdf_diff(
     precision=0.01,
     suffix_a="a",
     suffix_b="b",
-    return_type="gdf",
     allow_duplicates=False,
     promote_multi=True,
     strict_types=False,
 ):
     """
-    Compare two geodataframes and generate a diff.
+    Compare two GeoDataFrames, returning the results as a dict of DataFrames.
 
     Sources MUST:
     - have valid, compatible primary keys (non-null, and unique unless
@@ -819,7 +818,7 @@ def gdf_diff(
 
     If allow_duplicates, a duplicated primary key does not raise - instead, all
     but the first occurrence of each duplicated key are dropped (independently
-    in each source) before diffing, and returned separately as "DUPLICATES"
+    in each source) before comparing, and returned separately as "DUPLICATES"
     (full source schema, plus a "_fcd_source_" column set to suffix_a/suffix_b
     identifying which source each record was dropped from).
 
@@ -834,13 +833,14 @@ def gdf_diff(
     differing width (e.g. Int32 vs Int64) raise rather than being compared as
     their smallest common type.
 
-    Output diff is represented by six dataframes:
-    - additions (with same schema as dataset b)
-    - deletions (with same schema as dataset a)
-    - modifications - geometry only (with same schema as dataset b)
-    - modifications - attribute only (modified schema)
-    - modifications - geometry and attribute (modified schema)
-    - duplicates - records dropped due to a duplicated primary key (only
+    The results dict has seven entries:
+    - NEW: additions (with same schema as dataset b)
+    - DELETED: deletions (with same schema as dataset a)
+    - UNCHANGED: unchanged records (with same schema as dataset a)
+    - MODIFIED_GEOM: modifications - geometry only (with same schema as dataset b)
+    - MODIFIED_ATTR: modifications - attribute only (modified schema)
+    - MODIFIED_BOTH: modifications - geometry and attribute (modified schema)
+    - DUPLICATES: records dropped due to a duplicated primary key (only
       non-empty if allow_duplicates)
 
     The attribute change dataframes include columns common to both sources, and
@@ -1030,8 +1030,8 @@ def gdf_diff(
     else:
         m_attributes = modified_attributes.reset_index(drop=False)
         # no spatial changes, return empty geodataframes for geometry diffs
-        # (with the primary key column, as every other output has - diff_to_json
-        # lists keys from each output)
+        # (with the primary key column, as every other output has - the CLI's
+        # JSON summary lists keys from each output)
         m_attributes_geometries = geopandas.GeoDataFrame(
             columns=[primary_key, "geometry"], geometry="geometry"
         )
@@ -1094,24 +1094,23 @@ def gdf_diff(
         m_geometries = m_geometries[fields_b_src].reset_index(drop=True)
         m_geometries = geopandas.GeoDataFrame(m_geometries, geometry=geom_field_b)
 
-    if return_type == "gdf":
-        return {
-            "NEW": additions,
-            "DELETED": deletions,
-            "UNCHANGED": unchanged,
-            "MODIFIED_BOTH": m_attributes_geometries,
-            "MODIFIED_ATTR": m_attributes,
-            "MODIFIED_GEOM": m_geometries,
-            "DUPLICATES": duplicates,
-        }
+    return {
+        "NEW": additions,
+        "DELETED": deletions,
+        "UNCHANGED": unchanged,
+        "MODIFIED_BOTH": m_attributes_geometries,
+        "MODIFIED_ATTR": m_attributes,
+        "MODIFIED_GEOM": m_geometries,
+        "DUPLICATES": duplicates,
+    }
 
 
-def _read_and_diff(
+def _read_and_compare(
     file_a,
     file_b,
     *,
-    layer_a,
-    layer_b,
+    table_a,
+    table_b,
     primary_key,
     fields,
     ignore_fields,
@@ -1126,16 +1125,14 @@ def _read_and_diff(
     promote_multi=True,
     strict_types=False,
 ):
-    """Read both sources, resolve/hash the primary key, and run gdf_diff.
+    """Read both sources, resolve/hash the primary key, and run compare(), for
+    compare_files().
 
-    Shared by diff_to_gdb() (writes results to .gdb) and diff_to_json() (prints a JSON
-    summary) - everything up to producing the diff dict is identical between them;
-    only what they do with the result differs.
-
-    Returns (diff, df_a, df_b, primary_key, hashed) - df_a/df_b are the loaded,
-    hash-keyed (if applicable) sources; primary_key is always a single field name
-    on return (a generated hash_key if none was supplied); hashed indicates
-    whether a hash key was generated (diff_to_gdb() uses this to force dump_inputs).
+    Returns (results, df_a, df_b, primary_key, hashed) - df_a/df_b are the
+    loaded, hash-keyed (if applicable) sources; primary_key is always a single
+    field name on return (a generated hash_key if none was supplied); hashed
+    indicates whether a hash key was generated (compare_files() then always
+    writes the sources).
     """
     if fields is None:
         fields = []
@@ -1148,12 +1145,12 @@ def _read_and_diff(
         raise ValueError("Only one of file_a/file_b may be read from stdin")
 
     # load source data (src_a/src_b are shortcuts to source layer paths for logging)
-    df_a, src_a = _read_source(file_a, layer_a, "a")
-    df_b, src_b = _read_source(file_b, layer_b, "b")
+    df_a, src_a = _read_source(file_a, table_a, "a")
+    df_b, src_b = _read_source(file_b, table_b, "b")
 
     # promote mixed single/multipart geometries and drop ESRI-reserved id
     # fields (see _prepare_sources) before anything else: this df_a/df_b pair
-    # is what dump_inputs writes directly to .gdb, and (for the geometry
+    # is what write_sources writes directly to the results file, and (for the geometry
     # promotion) also what gets hashed below - a mixed source hashed on raw
     # (unpromoted) geometry would hash a feature stored single-part in one
     # source and multi-part in the other to different values, spuriously
@@ -1231,7 +1228,7 @@ def _read_and_diff(
     # add hashed key, on hash_fields, if no primary key was given (hash_fields
     # must include the geometry field's name to hash on geometry). allow_duplicates
     # is passed through so a hash collision (two records hashing identically
-    # within one source) is deferred to gdf_diff's own duplicate-primary-key
+    # within one source) is deferred to compare()'s own duplicate-primary-key
     # handling below, rather than raising here
     hashed = False
     if not primary_key:
@@ -1256,8 +1253,8 @@ def _read_and_diff(
         primary_key = hash_key
         hashed = True
 
-    # run the diff
-    diff = fcd.gdf_diff(
+    # run the comparison
+    results = fcd.compare(
         df_a,
         df_b,
         primary_key,
@@ -1271,39 +1268,34 @@ def _read_and_diff(
         strict_types=strict_types,
     )
 
-    return diff, df_a, df_b, primary_key, hashed
+    return results, df_a, df_b, primary_key, hashed
 
 
-def _json_default(value):
-    """json.dumps fallback for diff_to_json's key values (default=).
-
-    json.dumps writes dicts, lists, strings, numbers, booleans and None
-    itself, and calls this only for any other value - which must either be
-    converted to something json.dumps can write, or rejected with TypeError.
-
-    Dates/datetimes (datetime.date/datetime/time, and pandas Timestamps, as a
-    datetime primary key column gives) are converted to ISO 8601 strings, eg
-    "2024-01-03T12:00:00". They're recognized by having an isoformat() method
-    rather than by type, so every date-like type is covered without listing
-    each one - in practice only date/time types have it.
-
-    Anything else raises TypeError naming the value and its type, so an
-    unexpected key type fails clearly rather than being written as something
-    misleading.
-    """
-    if hasattr(value, "isoformat"):
-        return value.isoformat()
-    raise TypeError(
-        f"Primary key value {value!r} ({type(value).__name__}) can't be written to JSON"
-    )
+# GDAL drivers for the output files, by extension
+_OUTPUT_DRIVERS = {".gdb": "OpenFileGDB", ".gpkg": "GPKG"}
 
 
-def diff_to_json(
+def _output_driver(path):
+    """The GDAL driver for an output file, from its extension (.gdb or .gpkg)."""
+    extension = os.path.splitext(str(path).rstrip("/\\"))[1].lower()
+    if extension not in _OUTPUT_DRIVERS:
+        raise ValueError(f"Output file {path} must have a .gdb or .gpkg extension")
+    return _OUTPUT_DRIVERS[extension]
+
+
+def _write_options(driver):
+    """Options for writing a table with driver (see fcd.gdb_write_options)."""
+    if driver == "OpenFileGDB":
+        return dict(fcd.gdb_write_options)
+    return {}
+
+
+def compare_files(
     file_a,
     file_b,
-    layer_a,
-    layer_b,
     *,
+    table_a=None,
+    table_b=None,
     primary_key=None,
     fields=None,
     ignore_fields=None,
@@ -1314,33 +1306,40 @@ def diff_to_json(
     hash_key="fcd_hash_id",
     hash_fields=None,
     precision=0.01,
-    counts_only=False,
-    out_file=None,
+    results_file=None,
+    write_sources=False,
     allow_duplicates=False,
     promote_multi=True,
     strict_types=False,
 ):
+    """Compare two files, returning the results as compare() does.
+
+    - reads table_a from file_a and table_b from file_b (or a file's only
+      table, if not given). A file_a of "-" reads GeoJSON from stdin
+    - if no primary_key is given, adds one to each source as hash_key, a hash
+      of hash_fields (the complete list of fields to hash, including the
+      geometry field's name if geometry is to be included)
+    - compares the two with compare()
+
+    If results_file is given, the results are also written to it: a .gdb
+    (File Geodatabase) or .gpkg (GeoPackage), by its extension, replacing any
+    existing file. Each category is written as a table, except UNCHANGED, and
+    empty ones are skipped. If write_sources, both sources are written too, as
+    tables source_<suffix_a> and source_<suffix_b> - always, when a hash key
+    was generated, so the generated keys can be looked up.
+
+    See compare() for the results and the comparison options.
     """
-    Compare two datasets, print a JSON summary to stdout (or write it to
-    out_file, if provided).
+    if write_sources and not results_file:
+        raise ValueError("write_sources needs a results_file to write the sources to")
+    # checked before the (possibly slow) comparison
+    driver = _output_driver(results_file) if results_file else None
 
-    By default, includes record counts per category plus a "keys" section
-    listing the primary key value(s) present in each category except UNCHANGED
-    (the tool reports changes - unchanged keys would just be clutter, and
-    diff_to_gdb() doesn't write them either). If counts_only, print just the
-    counts.
-
-    The "DUPLICATES" category (see allow_duplicates) is only included when
-    allow_duplicates is True - otherwise it's always empty (a duplicated
-    primary key raises instead), so including it would just be clutter.
-
-    See gdf_diff for promote_multi and strict_types.
-    """
-    result, _, _, resolved_primary_key, _ = _read_and_diff(
+    results, df_a, df_b, _, hashed = _read_and_compare(
         file_a,
         file_b,
-        layer_a=layer_a,
-        layer_b=layer_b,
+        table_a=table_a,
+        table_b=table_b,
         primary_key=primary_key,
         fields=fields,
         ignore_fields=ignore_fields,
@@ -1355,134 +1354,62 @@ def diff_to_json(
         promote_multi=promote_multi,
         strict_types=strict_types,
     )
-    if not allow_duplicates:
-        del result["DUPLICATES"]
-    summary = {key: len(df) for key, df in result.items()}
-    # keys are written as-is, except dates/datetimes (eg a datetime primary
-    # key), which JSON has no type for - written as ISO 8601 strings
-    if not counts_only:
-        summary["keys"] = {
-            key: df[resolved_primary_key].tolist()
-            for key, df in result.items()
-            if key != "UNCHANGED"
-        }
-    # serialize fully before writing anything, so a failure can't leave a
-    # truncated file behind
-    content = json.dumps(summary, default=_json_default)
-    if out_file:
-        LOG.info(f"Writing JSON summary to {out_file}")
-        with open(out_file, "w") as f:
-            f.write(content)
-    else:
-        print(content)
+    if results_file:
+        _write_results(
+            results,
+            results_file,
+            driver,
+            df_a,
+            df_b,
+            write_sources=write_sources or hashed,
+            suffix_a=suffix_a,
+            suffix_b=suffix_b,
+        )
+    return results
 
 
-def diff_to_gdb(
-    file_a,
-    file_b,
-    layer_a,
-    layer_b,
-    out_file,
-    *,
-    primary_key=None,
-    fields=None,
-    ignore_fields=None,
-    suffix_a="a",
-    suffix_b="b",
-    drop_null_geometry=None,
-    crs=None,
-    hash_key="fcd_hash_id",
-    hash_fields=None,
-    precision=0.01,
-    dump_inputs=False,
-    allow_duplicates=False,
-    promote_multi=True,
-    strict_types=False,
+def _write_results(
+    results, results_file, driver, df_a, df_b, *, write_sources, suffix_a, suffix_b
 ):
-    """
-    Compare two datasets:
-      - open two data sources, load to geopandas dataframes (gdf)
-      - if no primary key specified, add one to each gdf as new column based
-        on a hash of hash_fields (the complete list of fields to hash,
-        including the geometry field's name if geometry is to be included)
-      - compare the datasets with gdf_diff, assigning input records to one of:
-         + NEW
-         + DELETED
-         + UNCHANGED
-         + MODIFIED_BOTH
-         + MODIFIED_ATTR
-         + MODIFED_GEOM
-         + DUPLICATES (only if allow_duplicates - records dropped due to a
-           duplicated primary key)
-      - write results to .gdb
+    """Write compare_files() results (and, if write_sources, both sources) to
+    results_file with driver, replacing any existing file."""
+    write_opts = _write_options(driver)
 
-    See gdf_diff for promote_multi and strict_types.
-    """
-    # default output is changedetector_YYYYMMDD_HHMM.gdb (local time, human readable)
-    if not out_file:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M")  # noqa: DTZ005
-        out_file = f"changedetector_{timestamp}.gdb"
-
-    # an existing output is removed before writing (see below) - so require a
-    # .gdb path, rather than risk removing some other file or directory.
-    # Checked up front, before the (possibly slow) comparison
-    if not str(out_file).lower().rstrip("/\\").endswith(".gdb"):
-        raise ValueError(f"Output file {out_file} must have a .gdb extension")
-
-    diff, df_a, df_b, primary_key, hashed = _read_and_diff(
-        file_a,
-        file_b,
-        layer_a=layer_a,
-        layer_b=layer_b,
-        primary_key=primary_key,
-        fields=fields,
-        ignore_fields=ignore_fields,
-        suffix_a=suffix_a,
-        suffix_b=suffix_b,
-        drop_null_geometry=drop_null_geometry,
-        crs=crs,
-        hash_key=hash_key,
-        hash_fields=hash_fields,
-        precision=precision,
-        allow_duplicates=allow_duplicates,
-        promote_multi=promote_multi,
-        strict_types=strict_types,
-    )
-    if hashed:
-        dump_inputs = True
-
-    # a .gdb layer holds a single geometry type, so sources mixing base types
+    # a .gdb table holds a single geometry type, so sources mixing base types
     # (within or between them - e.g. DUPLICATES combines records from both)
-    # are not supported. Single/multipart of one base type are fine - they
-    # were already promoted to multipart, unless promote_multi is disabled,
-    # in which case promote them on write (the comparison is already done,
-    # so this affects output only). See fcd.gdb_write_options for the rest.
-    write_opts = dict(fcd.gdb_write_options)
-    if isinstance(df_a, geopandas.GeoDataFrame):
+    # can't be written to .gdb. Single/multipart of one base type are fine -
+    # they were already promoted to multipart, unless promote_multi is
+    # disabled, in which case promote them on write (the comparison is already
+    # done, so this affects output only). A .gpkg has no such limit
+    if driver == "OpenFileGDB" and isinstance(df_a, geopandas.GeoDataFrame):
         types = _geom_types(df_a) | _geom_types(df_b)
         base_types = {t.removeprefix("Multi") for t in types}
         if len(base_types) > 1:
             raise ValueError(
                 f"Sources mix geometry types {sorted(base_types)} - .gdb output "
-                "requires a single geometry type across both sources"
+                "requires a single geometry type across both sources (.gpkg "
+                "output does not)"
             )
         if _has_mixed_single_multipart(types):
             write_opts["promote_to_multi"] = True
 
-    # write output data
-    mode = "w"  # for writing the first non-empty layer, subsequent writes are appends
-
-    # remove any existing output, even if this run writes nothing - a stale .gdb
-    # left at the requested path could be mistaken for this run's results
+    # remove any existing output, even if this run writes nothing - a stale
+    # file left at the requested path could be mistaken for this run's results.
+    # A .gdb is a folder; anything else is a single file (os.remove fails on a
+    # folder, so a misnamed folder is never removed)
     removed_existing = False
-    if os.path.exists(out_file):
-        LOG.warning(f"{out_file} exists - overwriting")
-        shutil.rmtree(out_file)
+    if os.path.exists(results_file):
+        LOG.warning(f"{results_file} exists - overwriting")
+        if driver == "OpenFileGDB":
+            shutil.rmtree(results_file)
+        else:
+            os.remove(results_file)
         removed_existing = True
 
     # squelch pyogrio INFO logs
     logging.getLogger("pyogrio._io").setLevel(logging.WARNING)
 
+    mode = "w"  # for writing the first non-empty table, subsequent writes are appends
     for key in [
         "NEW",
         "DELETED",
@@ -1491,46 +1418,37 @@ def diff_to_gdb(
         "MODIFIED_GEOM",
         "DUPLICATES",
     ]:
-        LOG.info(f"{key}: {len(diff[key])} records")
-        if len(diff[key]) > 0:
-            # add empty geometry column for writing non-spatial data to .gpkg
-            # (does not work for .gdb driver, .gdb output fails with non-spatial data).
-            # Checked via isinstance rather than a literal "geometry" column
-            # name - a spatial result's geometry column is not always named
-            # "geometry" (NEW/DELETED/UNCHANGED/MODIFIED_GEOM preserve each
-            # source's own schema, which for a GeoParquet source can
-            # genuinely use a different name)
-            if not isinstance(diff[key], geopandas.GeoDataFrame):
-                diff[key] = geopandas.GeoDataFrame(
-                    diff[key], geometry=geopandas.GeoSeries([None] * len(diff[key]))
-                )
-            diff[key].to_file(
-                out_file, driver="OpenFileGDB", layer=key, mode=mode, **write_opts
+        df = results[key]
+        LOG.info(f"{key}: {len(df)} records")
+        if len(df) == 0:
+            continue
+        # non-spatial results are written with an empty geometry column (.gdb
+        # output fails with non-spatial data). Checked via isinstance rather
+        # than a literal "geometry" column name - a spatial result's geometry
+        # column is not always named "geometry" (NEW/DELETED/MODIFIED_GEOM
+        # preserve each source's own schema, which for a GeoParquet source
+        # can genuinely use a different name)
+        if not isinstance(df, geopandas.GeoDataFrame):
+            df = geopandas.GeoDataFrame(
+                df, geometry=geopandas.GeoSeries([None] * len(df), index=df.index)
             )
-            mode = "a"
+        df.to_file(results_file, driver=driver, layer=key, mode=mode, **write_opts)
+        mode = "a"
 
     if mode == "w":
         removed = (
-            f" (removed previous output at {out_file})" if removed_existing else ""
+            f" (removed previous output at {results_file})" if removed_existing else ""
         )
         LOG.warning(f"No changes found - no output written{removed}")
 
-    # re-write source datasets if new pk generated (and some kind of output generated)
-    if dump_inputs and mode == "a":
-        LOG.info(
-            f"Writing source data to {out_file}, with geometry hash key {hash_key}"
-        )
-        df_a.to_file(
-            out_file,
-            driver="OpenFileGDB",
-            layer="source_" + suffix_a,
-            mode="a",
-            **write_opts,
-        )
-        df_b.to_file(
-            out_file,
-            driver="OpenFileGDB",
-            layer="source_" + suffix_b,
-            mode="a",
-            **write_opts,
-        )
+    # write the sources (and any generated hash key), if some output was written
+    if write_sources and mode == "a":
+        LOG.info(f"Writing sources to {results_file}")
+        for df, suffix in ((df_a, suffix_a), (df_b, suffix_b)):
+            df.to_file(
+                results_file,
+                driver=driver,
+                layer="source_" + suffix,
+                mode="a",
+                **write_opts,
+            )

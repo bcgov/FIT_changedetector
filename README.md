@@ -20,17 +20,17 @@ See [src/fit_changedetector/arcgis/README.md](src/fit_changedetector/arcgis/READ
 
 #### Python module
 
-The primary function of interest is `gdf_diff()`:
+Compare two GeoDataFrames with `compare()`:
 
     import geopandas
     import fit_changedetector as fcd
 
     # read the data
-    df_a = geopandas.read_file(in_file_a, layer=layer_a)
-    df_b = geopandas.read_file(in_file_b, layer=layer_b)
+    df_a = geopandas.read_file(in_file_a, layer=table_a)
+    df_b = geopandas.read_file(in_file_b, layer=table_b)
 
     # compare the two dataframes
-    diff = fcd.gdf_diff(
+    results = fcd.compare(
         df_a,
         df_b,
         <primary_key>,
@@ -40,7 +40,18 @@ The primary function of interest is `gdf_diff()`:
         suffix_b="b",
     )
 
-`gdf_diff` returns a dictionary having the keys noted below. Dictionary values are geopandas GeoDataFrames holding the corresponding records.
+Or compare two files with `compare_files()`, which reads them, compares them and returns the same results. With `results_file`, it also writes the results to a `.gdb` or `.gpkg` (by extension):
+
+    results = fcd.compare_files(
+        in_file_a,
+        in_file_b,
+        table_a=<table_a>,
+        table_b=<table_b>,
+        primary_key=<primary_key>,
+        results_file="changes.gpkg",
+    )
+
+Both return a dictionary having the keys noted below. Dictionary values are geopandas GeoDataFrames holding the corresponding records.
 
 Dictionary keys:
 
@@ -58,7 +69,7 @@ Schemas for records contained in `NEW`, `DELETED`, `UNCHANGED` are as per the so
 Schemas for records contained in the `MODIFIED` keys include only columns where a change has occurred.
 For example, these are some "modified attributes" records, with "_a" suffix for values from the primary dataset, and "_b" suffix for values from the secondary dataset:
 
-    >>> diff["MODIFIED_ATTR"]
+    >>> results["MODIFIED_ATTR"]
       id       park_name_a                park_name_b parkclasscode_a parkclasscode_b
     0  3  Mars Street Park        Jupiter Street Park             NaN             NaN
     1  6      Mayfair Blue              Mayfair Green              BL             GRN
@@ -77,18 +88,17 @@ For example, these are some "modified attributes" records, with "_a" suffix for 
       --help     Show this message and exit.
 
     Commands:
-      add-hash-key  Read input data, compute hash, write to new file
-      diff          Compare two datasets, printing a JSON summary to stdout
-      diff2gdb      Compare two datasets, writing results to .gdb
+      add-hash-key  Read input data, compute hash, write to new file (.gdb or...
+      compare       Compare two datasets, printing a JSON summary of the changes
 
     $ changedetector add-hash-key --help
     Usage: changedetector add-hash-key [OPTIONS] IN_FILE OUT_FILE
 
-      Read input data, compute hash, write to new file
+      Read input data, compute hash, write to new file (.gdb or .gpkg)
 
     Options:
-      --in-layer TEXT           Name of layer to add hashed primary key
-      -nln, --out-layer TEXT    Output layer name
+      --in-table TEXT           Name of table to add hashed primary key
+      -nln, --out-table TEXT    Output table name
       -hk, --hash-key TEXT      Name of new column containing hashed data
       -d, --drop-null-geometry  Drop records with null geometry. Only valid when the
                                 geometry field is included in --hash-fields. Without
@@ -106,24 +116,22 @@ For example, these are some "modified attributes" records, with "_a" suffix for 
       -q, --quiet               Decrease verbosity.
       --help                    Show this message and exit.
 
-    $ changedetector diff --help
-    Usage: changedetector diff [OPTIONS] IN_FILE_A IN_FILE_B
+    $ changedetector compare --help
+    Usage: changedetector compare [OPTIONS] IN_FILE_A IN_FILE_B
 
-      Compare two datasets, printing a JSON summary to stdout
+      Compare two datasets, printing a JSON summary of the changes
 
-      Same comparison as `diff2gdb`, but for when spatial output isn't needed -
-      prints a JSON summary instead of writing a .gdb: record counts per
-      NEW/DELETED/UNCHANGED/MODIFIED_* category, plus the primary key value(s)
-      present in each category other than UNCHANGED (use --count to omit the key
-      lists and print just the counts). Use --out-file to write the JSON to a file
-      instead of stdout.
+      The summary has record counts per NEW/DELETED/UNCHANGED/MODIFIED_* category,
+      plus the primary key value(s) in each category other than UNCHANGED (use
+      --count for just the counts). Use --out-file to write it to a file instead,
+      and --results-file to also write the changed records to a .gdb or .gpkg.
 
       To read GeoJSON from stdin, specify "-" for IN_FILE_A
 
     Options:
-      --layer-a TEXT             Name of layer to use within in_file_a (not valid if
+      --table-a TEXT             Name of table to use within in_file_a (not valid if
                                  reading from stdin/parquet)
-      --layer-b TEXT             Name of layer to use within in_file_b (not valid if
+      --table-b TEXT             Name of table to use within in_file_b (not valid if
                                  reading from parquet)
       -f, --fields TEXT          Comma separated list of fields to compare (do not
                                  include primary key)
@@ -155,7 +163,7 @@ For example, these are some "modified attributes" records, with "_a" suffix for 
                                  drop all but the first occurrence of each
                                  duplicated key from the source it was found in, and
                                  include the dropped records in a DUPLICATES
-                                 category/layer of the output. Not applied to a pure
+                                 category/table of the output. Not applied to a pure
                                  geometry hash (no primary key, and --hash-fields
                                  hashes on the geometry field alone) - a duplicate
                                  there always fails, since geometry alone can't
@@ -173,134 +181,78 @@ For example, these are some "modified attributes" records, with "_a" suffix for 
                                  default, integer fields of differing width (eg
                                  Integer vs Integer64) are compared as the smallest
                                  integer type holding both, with a warning
-      -c, --count                Print only record counts, omitting the primary key
-                                 values in each category
-      -o, --out-file PATH        Path to write JSON summary to, instead of printing
-                                 to stdout
-      -v, --verbose              Increase verbosity.
-      -q, --quiet                Decrease verbosity.
-      --help                     Show this message and exit.
-
-    $ changedetector diff2gdb --help
-    Usage: changedetector diff2gdb [OPTIONS] IN_FILE_A IN_FILE_B
-
-      Compare two datasets, writing results to .gdb
-
-      To read GeoJSON from stdin, specify "-" for IN_FILE_A
-
-    Options:
-      --layer-a TEXT             Name of layer to use within in_file_a (not valid if
-                                 reading from stdin/parquet)
-      --layer-b TEXT             Name of layer to use within in_file_b (not valid if
-                                 reading from parquet)
-      -f, --fields TEXT          Comma separated list of fields to compare (do not
-                                 include primary key)
-      -if, --ignore-fields TEXT  Comma separated list of fields to ignore
-      -pk, --primary-key TEXT    Name of primary key column, common to both datasets
-                                 - for a composite key, use --hash-fields instead to
-                                 generate one from multiple fields
-      -hk, --hash-key TEXT       Name of new column to add as hash key
-      -hf, --hash-fields TEXT    Comma separated list of fields to hash, when no
-                                 --primary-key is given - required in that case.
-                                 Include the geometry field's name (typically
-                                 'geometry') to include geometry in the hash
-      -p, --precision FLOAT      Coordinate precision for geometry hash and
-                                 comparison. Default=0.01
-      -a, --suffix-a TEXT        Suffix to append to column names from data source A
-                                 when comparing attributes
-      -b, --suffix-b TEXT        Suffix to append to column names from data source B
-                                 when comparing attributes
-      -d, --drop-null-geometry   Drop records with null geometry. Only valid when
-                                 the geometry field is included in --hash-fields.
-                                 Without it, records with null geometry are hashed
-                                 on their other --hash-fields alone (an error if
-                                 geometry is the only hash field). Has no effect
-                                 (and is rejected) when --primary-key is supplied,
-                                 since no hash key is generated in that case
-      --crs TEXT                 Coordinate reference system to use when hashing
-                                 geometries (eg EPSG:3005)
-      --allow-duplicates         Do not fail on a duplicated primary key - instead,
-                                 drop all but the first occurrence of each
-                                 duplicated key from the source it was found in, and
-                                 include the dropped records in a DUPLICATES
-                                 category/layer of the output. Not applied to a pure
-                                 geometry hash (no primary key, and --hash-fields
-                                 hashes on the geometry field alone) - a duplicate
-                                 there always fails, since geometry alone can't
-                                 reliably pair records between datasets when more
-                                 than one shares a location
-      --no-promote-multi         Stricter geometry checking - compare geometries as-
-                                 is. By default, when the sources mix single and
-                                 multipart geometries of the same type (eg Point and
-                                 MultiPoint), all geometries are promoted to
-                                 multipart before comparing, so a feature stored
-                                 single-part in one source and multi-part in the
-                                 other is UNCHANGED - with this option it is
-                                 MODIFIED_GEOM
-      --strict-types             Require compared field types to match exactly. By
-                                 default, integer fields of differing width (eg
-                                 Integer vs Integer64) are compared as the smallest
-                                 integer type holding both, with a warning
-      -o, --out-file PATH        Path to output file, defaults to
-                                 ./changedetector_YYYYMMDD_HHMM.gdb
-      -i, --dump-inputs          Dump input layers (with new hash key) to output
-                                 .gdb
+      -c, --count                Summarize with record counts only, omitting the
+                                 primary key values in each category
+      -o, --out-file PATH        Path to write the JSON summary to, instead of
+                                 printing it
+      --results-file PATH        Path to write the results to, as a .gdb or .gpkg
+                                 (by extension). Each category except UNCHANGED is
+                                 written as a table. Replaces any existing file
+      --no-summary               Don't print or write the JSON summary - only valid
+                                 with --results-file
+      --write-sources            Also write both sources (with any generated hash
+                                 key) to --results-file. Always done when a hash key
+                                 is generated
       -v, --verbose              Increase verbosity.
       -q, --quiet                Decrease verbosity.
       --help                     Show this message and exit.
 <!-- END CLI HELP -->
 
-`.gdb` output (`diff2gdb`, `add-hash-key`) is written with GDAL's `TARGET_ARCGIS_VERSION=ARCGIS_PRO_3_2_OR_LATER` option, so 64-bit integer fields are written as 64-bit integers (rather than as floating point, which cannot exactly represent every value above 2^53 - eg large ids). Reading these fields requires ArcGIS Pro 3.2 or later.
+Results (`--results-file`) and `add-hash-key` output are written as `.gdb` or `.gpkg`, by the file's extension. A `.gdb` table holds a single geometry type, so sources mixing geometry types (eg points and polygons) can only be written to `.gpkg`.
+
+`.gdb` output is written with GDAL's `TARGET_ARCGIS_VERSION=ARCGIS_PRO_3_2_OR_LATER` option, so 64-bit integer fields are written as 64-bit integers (rather than as floating point, which cannot exactly represent every value above 2^53 - eg large ids). Reading these fields requires ArcGIS Pro 3.2 or later.
 
 ##### Examples
 
-Compare the test datasets using their known primary key:
+Compare the test datasets using their known primary key, printing a summary of the changes and writing the changed records to `changes.gdb`:
 
-    $ changedetector diff2gdb -v \
+    $ changedetector compare -v \
         tests/data/parks_a.geojson \
         tests/data/parks_b.geojson \
-        -pk id
+        -pk id \
+        --results-file changes.gdb
 
 Compare the test datasets, using a hash of geometry and the column `park_name` as synthetic primary key, written to `new_hash_column` (include the geometry field's name, typically `geometry`, in `--hash-fields` to fold geometry into the hash - omit it to hash on attributes only):
 
-    $ changedetector diff2gdb -v \
+    $ changedetector compare -v \
         tests/data/parks_a.geojson \
         tests/data/parks_b.geojson \
         -hf park_name,geometry \
-        -hk new_hash_column
+        -hk new_hash_column \
+        --results-file changes.gpkg
 
 `IN_FILE_A` may be `-` to read GeoJSON from stdin instead of a file, e.g. to compare a database export against a file on disk without writing the export to disk first:
 
     $ ogr2ogr -f GeoJSON /vsistdout/ PG:"dbname=mydb" -sql "SELECT * FROM my_table" | \
-        changedetector diff2gdb -v - tests/data/parks_b.geojson -pk id
+        changedetector compare -v - tests/data/parks_b.geojson -pk id
 
-`diff` prints record counts per category plus the primary key value(s) present in each (except `UNCHANGED`) by default; add `--count`/`-c` to print just the counts:
+`compare` prints record counts per category plus the primary key value(s) present in each (except `UNCHANGED`) by default; add `--count`/`-c` to print just the counts, `-o`/`--out-file` to write the summary to a file instead, or `--no-summary` (with `--results-file`) to skip it:
 
-    $ changedetector diff tests/data/parks_a.geojson tests/data/parks_b.geojson -pk id
+    $ changedetector compare tests/data/parks_a.geojson tests/data/parks_b.geojson -pk id
     {"NEW": 1, "DELETED": 1, "UNCHANGED": 1, "MODIFIED_BOTH": 1, "MODIFIED_ATTR": 4, "MODIFIED_GEOM": 1, "keys": {"NEW": ["8"], "DELETED": ["2"], "MODIFIED_BOTH": ["5"], "MODIFIED_ATTR": ["3", "6", "7", "9"], "MODIFIED_GEOM": ["4"]}}
 
-    $ changedetector diff tests/data/parks_a.geojson tests/data/parks_b.geojson -pk id --count
+    $ changedetector compare tests/data/parks_a.geojson tests/data/parks_b.geojson -pk id --count
     {"NEW": 1, "DELETED": 1, "UNCHANGED": 1, "MODIFIED_BOTH": 1, "MODIFIED_ATTR": 4, "MODIFIED_GEOM": 1}
 
 ##### Usage notes
 
-Layer options are not valid for stdin and parquet sources - streams and parquet files have no concept of multiple layers.
+Table options (`--table-a`/`--table-b`) are not valid for stdin and parquet sources - streams and parquet files have no concept of multiple tables.
 
-A *partitioned* parquet dataset (a directory of many `.parquet` files) is not supported as a single source - `diff`/`diff2gdb` load an entire source into memory regardless of format, so there's no benefit to teaching them to read a partition directory as one dataset. Instead, run the command once per file, e.g. for two partitioned datasets with matching partition filenames:
+A *partitioned* parquet dataset (a directory of many `.parquet` files) is not supported as a single source - `compare` loads an entire source into memory regardless of format, so there's no benefit to teaching them to read a partition directory as one dataset. Instead, run the command once per file, e.g. for two partitioned datasets with matching partition filenames:
 
     $ for part in dataset_a/*.parquet; do
         name=$(basename "$part" .parquet)
-        changedetector diff2gdb -v \
+        changedetector compare -v \
             "$part" \
             "dataset_b/${name}.parquet" \
             -pk id \
-            -o "output_${name}.gdb"
+            --results-file "output_${name}.gdb"
       done
 
-Neither `diff` nor `diff2gdb` have a bounding box / spatial filtering option, and won't - applying a bbox filter independently to each source risks reporting spurious `NEW`/`DELETED` records for anything that moved across the boundary between the two snapshots being compared, rather than genuinely appearing/disappearing from the source. Filter with another tool first, e.g.:
+`compare` has no bounding box / spatial filtering option, and won't - applying a bbox filter independently to each source risks reporting spurious `NEW`/`DELETED` records for anything that moved across the boundary between the two snapshots being compared, rather than genuinely appearing/disappearing from the source. Filter with another tool first, e.g.:
 
     $ ogr2ogr -f GeoJSON /vsistdout/ dataset_a.gpkg -spat 1150000 470000 1200000 500000 | \
-        changedetector diff2gdb -v - dataset_b.gpkg -pk id
+        changedetector compare -v - dataset_b.gpkg -pk id
 
 
 ## Subtleties to geometry change detection
@@ -314,7 +266,7 @@ Prior to comparing geometries, the tool will:
 On the other hand, a new vertex in an otherwise unchanged geometry will be considered as MODIFIED_GEOM.
 See geopandas [geom_equals_exact](https://geopandas.org/en/stable/docs/reference/api/geopandas.GeoSeries.geom_equals_exact.html) for details.
 
-Curved geometry types (`CIRCULARSTRING`, `COMPOUNDCURVE`, `CURVEPOLYGON`, etc, as found in some `.gdb` sources) are not supported - only `POINT`, `LINESTRING`, `POLYGON` and their `MULTI*` equivalents are ([#66](https://github.com/bcgov/FIT_changedetector/issues/66)). GDAL segments curves into their linear approximation on read, so a curved source may appear to work, but the precision of that approximation is not controlled by `diff`/`diff2gdb` and results involving curved input should not be relied on.
+Curved geometry types (`CIRCULARSTRING`, `COMPOUNDCURVE`, `CURVEPOLYGON`, etc, as found in some `.gdb` sources) are not supported - only `POINT`, `LINESTRING`, `POLYGON` and their `MULTI*` equivalents are ([#66](https://github.com/bcgov/FIT_changedetector/issues/66)). GDAL segments curves into their linear approximation on read, so a curved source may appear to work, but the precision of that approximation is not controlled by `compare` and results involving curved input should not be relied on.
 
 
 
