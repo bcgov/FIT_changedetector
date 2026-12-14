@@ -1039,25 +1039,14 @@ def gdf_diff(
             columns=[primary_key, "geometry"], geometry="geometry"
         )
 
-    # generate unchanged dataframe
-    # (there is probably a more concise method to do this)
-    # tag status of rows in each source dataframe
+    # UNCHANGED: the records of source a that are neither deleted nor modified,
+    # in the source's order
     if spatial:
         modifications = modified_attributes_geometries
     else:
         modifications = modified_attributes
-
-    modifications["_fcd_status_"] = "modifications"
-    additions["_fcd_status_"] = "additions"
-    deletions["_fcd_status_"] = "deletions"
-    # concatenate ids of all changes into a single dataframe, tagged by status of change
-    changes = pandas.concat(
-        [
-            additions["_fcd_status_"],
-            deletions["_fcd_status_"],
-            modifications["_fcd_status_"],
-        ]
-    )
+    changed = deletions.index.union(modifications.index)
+    unchanged = df_a_src[~df_a_src[primary_key].isin(changed)].reset_index(drop=True)
 
     # Where we have just the pk/indexes (additions/deletions/modifications),
     # join back to source datasets to include all source fields in the output
@@ -1071,13 +1060,6 @@ def gdf_diff(
     df_b_src = df_b_src.set_index(primary_key)
 
     # do the joins, retain columns of interest, drop index
-    unchanged = df_a_src.merge(
-        changes, how="outer", left_index=True, right_index=True, indicator=True
-    )
-    unchanged = unchanged[unchanged["_merge"] == "left_only"]
-    unchanged[primary_key] = unchanged.index
-    unchanged = unchanged[fields_a_src].reset_index(drop=True)
-
     additions = df_b_src.merge(
         additions, how="inner", left_index=True, right_index=True
     )
