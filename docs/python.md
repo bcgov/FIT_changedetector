@@ -10,17 +10,21 @@ Compare two GeoDataFrames with {func}`~fit_changedetector.compare`:
 
     results = fcd.compare(df_a, df_b, "id")
 
-Or compare two files with {func}`~fit_changedetector.compare_files`:
+Or compare two files with {func}`~fit_changedetector.compare_files`, which reads
+them, compares them and returns the same results:
 
-    results = fcd.compare_files(
+    results = fcd.compare_files("parks_a.geojson", "parks_b.geojson", primary_key="id")
+
+To write the results to a `.gdb` or `.gpkg` (by its extension), give
+`results_file`. If the file is all you need, there's no need to keep the
+returned results:
+
+    fcd.compare_files(
         "parks_a.geojson",
         "parks_b.geojson",
         primary_key="id",
         results_file="changes.gpkg",
     )
-
-This reads the files, compares them and returns the same results.
-With `results_file`, it also writes results to a `.gdb` or `.gpkg` (specified via file extension).
 
 ## Results
 
