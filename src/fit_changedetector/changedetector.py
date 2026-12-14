@@ -482,6 +482,45 @@ def add_hash_key(
     return df
 
 
+def _drop_duplicate_keys(df_src, primary_key, label, allow_duplicates):
+    """Drop all but the first record with each primary key value from df_src.
+
+    Raises ValueError on a duplicated key unless allow_duplicates. Returns
+    (df_src without the duplicates, the dropped records).
+    """
+    duplicated = df_src[primary_key].duplicated(keep="first").to_numpy()
+    if not duplicated.any():
+        return df_src, df_src.iloc[0:0]
+    if not allow_duplicates:
+        raise ValueError(
+            f"Duplicate values exist for primary_key {primary_key}, in dataframe {label}, consider using "
+            "another primary key or pre-processing to remove duplicates"
+        )
+    duplicates = df_src[duplicated]
+    LOG.warning(
+        f"{duplicates[primary_key].nunique()} duplicate value(s) exist for primary_key "
+        f"{primary_key} in dataframe {label} ({len(duplicates)} record(s) dropped) - keeping "
+        "first occurrence of each; see the DUPLICATES output for details"
+    )
+    return df_src[~duplicated], duplicates
+
+
+def _comparison_frame(df_src, fields, casts, spatial):
+    """The frame gdf_diff compares, made from a full-schema source as
+    _validate_and_prepare_diff_inputs makes it: geometry column named "geometry",
+    only *fields*, and integer fields cast to the common types in *casts*.
+
+    The columns are not copied (pandas copy-on-write), apart from those cast.
+    """
+    df = df_src
+    if spatial and df.geometry.name != "geometry":
+        df = df.rename_geometry("geometry")
+    df = df[fields]
+    for f, dtype in casts.items():
+        df[f] = df[f].astype(dtype)
+    return df
+
+
 def _validate_and_prepare_diff_inputs(
     df_a,
     df_b,
@@ -637,6 +676,7 @@ def _validate_and_prepare_diff_inputs(
     # integers of differing width (eg OGR Integer/Integer64 -> Int32/Int64) are a
     # minor difference - warn, and compare both as their smallest common type
     # rather than making the user edit their data (#128)
+    casts = {}  # {field: common type}, to redo on the frames if duplicates are dropped
     for f in df_a.columns:
         if df_a[f].dtype == df_b[f].dtype:
             continue
@@ -654,6 +694,7 @@ def _validate_and_prepare_diff_inputs(
             )
             df_a[f] = df_a[f].astype(common)
             df_b[f] = df_b[f].astype(common)
+            casts[f] = common
             # results are joined back to the full-schema sources on the primary
             # key, which fails for mismatched index types (eg uint16 vs Int64)
             if f == primary_key:
@@ -669,41 +710,20 @@ def _validate_and_prepare_diff_inputs(
         raise ValueError("Coordinate reference systems are not equivalent")
 
     # is primary key unique in both datasets? if allow_duplicates, retain the records
-    # to be dropped (full, unfiltered schema) so callers can report/write them out
-    duplicates_a = df_a_src.iloc[0:0]
-    duplicates_b = df_b_src.iloc[0:0]
-    if len(df_a) != len(df_a[[primary_key]].drop_duplicates()):
-        if not allow_duplicates:
-            raise ValueError(
-                f"Duplicate values exist for primary_key {primary_key}, in dataframe a, consider using "
-                "another primary key or pre-processing to remove duplicates"
-            )
-        duplicates_a = df_a_src[
-            df_a_src.duplicated(subset=[primary_key], keep="first")
-        ].copy()
-        LOG.warning(
-            f"{duplicates_a[primary_key].nunique()} duplicate value(s) exist for primary_key "
-            f"{primary_key} in dataframe a ({len(duplicates_a)} record(s) dropped) - keeping "
-            "first occurrence of each; see the DUPLICATES output for details"
-        )
-        df_a = df_a.drop_duplicates(subset=[primary_key], keep="first")
-        df_a_src = df_a_src.drop_duplicates(subset=[primary_key], keep="first")
-    if len(df_b) != len(df_b[[primary_key]].drop_duplicates()):
-        if not allow_duplicates:
-            raise ValueError(
-                f"Duplicate values exist for primary_key {primary_key}, in dataframe b, consider using "
-                "another primary key or pre-processing to remove duplicates"
-            )
-        duplicates_b = df_b_src[
-            df_b_src.duplicated(subset=[primary_key], keep="first")
-        ].copy()
-        LOG.warning(
-            f"{duplicates_b[primary_key].nunique()} duplicate value(s) exist for primary_key "
-            f"{primary_key} in dataframe b ({len(duplicates_b)} record(s) dropped) - keeping "
-            "first occurrence of each; see the DUPLICATES output for details"
-        )
-        df_b = df_b.drop_duplicates(subset=[primary_key], keep="first")
-        df_b_src = df_b_src.drop_duplicates(subset=[primary_key], keep="first")
+    # to be dropped (full, unfiltered schema) so callers can report/write them out.
+    # Records are dropped from the full-schema source only, and the comparison frame
+    # is made again from it, so the two share their data rather than each being
+    # filtered (copied) separately (#162)
+    df_a_src, duplicates_a = _drop_duplicate_keys(
+        df_a_src, primary_key, "a", allow_duplicates
+    )
+    if len(duplicates_a):
+        df_a = _comparison_frame(df_a_src, fields, casts, spatial)
+    df_b_src, duplicates_b = _drop_duplicate_keys(
+        df_b_src, primary_key, "b", allow_duplicates
+    )
+    if len(duplicates_b):
+        df_b = _comparison_frame(df_b_src, fields, casts, spatial)
 
     return df_a, df_b, df_a_src, df_b_src, fields, spatial, duplicates_a, duplicates_b
 

@@ -1934,3 +1934,44 @@ def test_gdf_diff_nan_coordinates_identical_unchanged():
     assert list(diff["MODIFIED_ATTR"]["id"]) == [2]
     assert len(diff["MODIFIED_GEOM"]) == 0
     assert len(diff["MODIFIED_BOTH"]) == 0
+
+
+def test_validate_duplicates_dropped_with_cast_and_renamed_geometry():
+    """With allow_duplicates, the comparison frames are made again from the
+    deduplicated sources: they keep the integer casts and the "geometry" name,
+    and share their data with the sources rather than copying it"""
+    df_a = GeoDataFrame(
+        {
+            "id": pandas.array([1, 1, 2], dtype="Int32"),
+            "n": pandas.array([10, 11, 20], dtype="Int32"),
+            "v": ["x", "x2", "y"],
+        },
+        geometry=[Point(0, 0), Point(9, 9), Point(1, 1)],
+        crs=3005,
+    ).rename_geometry("geom")
+    df_b = GeoDataFrame(
+        {
+            "id": pandas.array([1, 2, 2], dtype="Int64"),
+            "n": pandas.array([10, 20, 21], dtype="Int64"),
+            "v": ["x", "y", "y2"],
+        },
+        geometry=[Point(0, 0), Point(1, 1), Point(9, 9)],
+        crs=3005,
+    )
+    a, b, a_src, _b_src, _fields, _spatial, dup_a, dup_b = (
+        _validate_and_prepare_diff_inputs(
+            df_a, df_b, "id", None, None, 0.01, allow_duplicates=True
+        )
+    )
+    assert list(a["id"]) == [1, 2] and list(b["id"]) == [1, 2]
+    assert list(a["v"]) == ["x", "y"] and list(b["v"]) == ["x", "y"]
+    assert a["n"].dtype == b["n"].dtype == "Int64"
+    assert a["id"].dtype == a_src["id"].dtype == "Int64"
+    assert a.geometry.name == "geometry" and a_src.geometry.name == "geom"
+    assert list(dup_a["v"]) == ["x2"] and list(dup_b["v"]) == ["y2"]
+    assert numpy.shares_memory(
+        numpy.asarray(a["geometry"].array), numpy.asarray(a_src["geom"].array)
+    )
+    diff = fcd.gdf_diff(df_a, df_b, "id", allow_duplicates=True)
+    assert sorted(diff["UNCHANGED"]["id"]) == [1, 2]
+    assert sorted(diff["DUPLICATES"]["v"]) == ["x2", "y2"]
