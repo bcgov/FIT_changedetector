@@ -1912,3 +1912,25 @@ def test_gdf_diff_all_identical():
     assert sorted(diff["UNCHANGED"]["id"]) == [1, 2]
     for key in ("NEW", "DELETED", "MODIFIED_ATTR", "MODIFIED_GEOM", "MODIFIED_BOTH"):
         assert len(diff[key]) == 0
+
+
+# shapely warns when building a geometry with a NaN coordinate
+@pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning")
+def test_gdf_diff_nan_coordinates_identical_unchanged():
+    """A geometry with a NaN coordinate, identical in both sources, is UNCHANGED.
+    Before #162 it was MODIFIED_GEOM, as equals_exact never treats NaN as equal;
+    equals_identical does"""
+    line = LineString([(0, 0), (1, float("nan"))])
+    df_a = GeoDataFrame(
+        {"id": [1, 2], "v": ["x", "y"]}, geometry=[line, line], crs=3005
+    )
+    df_b = GeoDataFrame(
+        {"id": [1, 2], "v": ["x", "Y"]}, geometry=[line, line], crs=3005
+    )
+    diff = fcd.gdf_diff(df_a, df_b, "id")
+    # id 1 is dropped as identical before the merge; id 2 (attribute change)
+    # reaches the geometry comparison, where its geometry is equal
+    assert list(diff["UNCHANGED"]["id"]) == [1]
+    assert list(diff["MODIFIED_ATTR"]["id"]) == [2]
+    assert len(diff["MODIFIED_GEOM"]) == 0
+    assert len(diff["MODIFIED_BOTH"]) == 0
