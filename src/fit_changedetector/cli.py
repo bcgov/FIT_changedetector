@@ -48,23 +48,18 @@ def common_compare_options(f):
         click.option(
             "--primary-key",
             "-pk",
-            help="Name of primary key column, common to both datasets - for a composite "
-            "key, use --hash-fields instead to generate one from multiple fields",
+            help="Primary key column, common to both datasets",
         ),
         click.option(
             "--hash-key",
             "-hk",
             default="fcd_hash_id",
-            help="Name of new column to add as hash key",
+            help="Name of the generated hash key column",
         ),
         click.option(
             "--hash-fields",
             "-hf",
-            help=(
-                "Comma separated list of fields to hash, when no --primary-key is given - "
-                "required in that case. Include the geometry field's name (typically "
-                "'geometry') to include geometry in the hash"
-            ),
+            help="Comma separated list of fields to hash into a key, if no --primary-key",
         ),
         click.option(
             "--precision",
@@ -76,25 +71,19 @@ def common_compare_options(f):
             "--suffix-a",
             "-a",
             default="original",
-            help="Suffix to append to column names from data source A when comparing attributes",
+            help="Suffix for source A's columns in attribute changes",
         ),
         click.option(
             "--suffix-b",
             "-b",
             default="new",
-            help="Suffix to append to column names from data source B when comparing attributes",
+            help="Suffix for source B's columns in attribute changes",
         ),
         click.option(
             "--drop-null-geometry",
             "-d",
             is_flag=True,
-            help=(
-                "Drop records with null geometry. Only valid when the geometry field is "
-                "included in --hash-fields. Without it, records with null geometry are "
-                "hashed on their other --hash-fields alone (an error if geometry is the "
-                "only hash field). Has no effect (and is rejected) when "
-                "--primary-key is supplied, since no hash key is generated in that case"
-            ),
+            help="Drop records with null geometry, when hashing on geometry",
         ),
         click.option(
             "--crs",
@@ -103,15 +92,7 @@ def common_compare_options(f):
         click.option(
             "--allow-duplicates",
             is_flag=True,
-            help=(
-                "Do not fail on a duplicated primary key - instead, drop all but the first "
-                "occurrence of each duplicated key from the source it was found in, and "
-                "include the dropped records in a DUPLICATES category/table of the output. "
-                "Not applied to a pure geometry hash (no primary key, and --hash-fields "
-                "hashes on the geometry field alone) - a duplicate there always fails, "
-                "since geometry alone can't reliably pair records between datasets when "
-                "more than one shares a location"
-            ),
+            help="Compare the first record of each duplicated key, reporting the others as DUPLICATES",
         ),
         click.option(
             "--no-promote-multi",
@@ -119,23 +100,12 @@ def common_compare_options(f):
             is_flag=True,
             flag_value=False,
             default=True,
-            help=(
-                "Stricter geometry checking - compare geometries as-is. By default, "
-                "when the sources mix single and multipart geometries of the same "
-                "type (eg Point and MultiPoint), all geometries are promoted to "
-                "multipart before comparing, so a feature stored single-part in one "
-                "source and multi-part in the other is UNCHANGED - with this option "
-                "it is MODIFIED_GEOM"
-            ),
+            help="Compare single and multipart geometries as-is, without promoting to multipart",
         ),
         click.option(
             "--strict-types",
             is_flag=True,
-            help=(
-                "Require compared field types to match exactly. By default, integer "
-                "fields of differing width (eg Integer vs Integer64) are compared as "
-                "the smallest integer type holding both, with a warning"
-            ),
+            help="Require compared field types to match exactly",
         ),
     ]
     return functools.reduce(lambda g, opt: opt(g), reversed(options), f)
@@ -175,21 +145,13 @@ def cli():
     "--drop-null-geometry",
     "-d",
     is_flag=True,
-    help=(
-        "Drop records with null geometry. Only valid when the geometry field is "
-        "included in --hash-fields. Without it, records with null geometry are "
-        "hashed on their other --hash-fields alone (an error if geometry is the "
-        "only hash field)"
-    ),
+    help="Drop records with null geometry, when hashing on geometry",
 )
 @click.option(
     "--hash-fields",
     "-hf",
     required=True,
-    help=(
-        "Comma separated list of fields to hash. Include the geometry field's name "
-        "(typically 'geometry') to include geometry in the hash"
-    ),
+    help="Comma separated list of fields to hash",
 )
 @click.option(
     "--precision",
@@ -323,7 +285,7 @@ def _write_summary(results, primary_key, *, allow_duplicates, counts_only, out_f
     "--count",
     "-c",
     is_flag=True,
-    help="Summarize with record counts only, omitting the primary key values in each category",
+    help="Summarize with record counts only, without the keys",
 )
 @click.option(
     "--out-file",
@@ -334,10 +296,7 @@ def _write_summary(results, primary_key, *, allow_duplicates, counts_only, out_f
 @click.option(
     "--results-file",
     type=click.Path(),
-    help=(
-        "Path to write the results to, as a .gdb or .gpkg (by extension). Each "
-        "category except UNCHANGED is written as a table. Replaces any existing file"
-    ),
+    help="Write the results to a .gdb or .gpkg (by extension)",
 )
 @click.option(
     "--no-summary",
@@ -347,10 +306,7 @@ def _write_summary(results, primary_key, *, allow_duplicates, counts_only, out_f
 @click.option(
     "--write-sources",
     is_flag=True,
-    help=(
-        "Also write both sources (with any generated hash key) to --results-file. "
-        "Always done when a hash key is generated"
-    ),
+    help="Also write both sources to --results-file",
 )
 @verbose_opt
 @quiet_opt

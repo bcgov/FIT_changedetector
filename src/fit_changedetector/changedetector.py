@@ -323,27 +323,36 @@ def add_hash_key(
     allow_duplicates=False,
     precision=0.01,
 ):
-    """Add new column to input dataframe, containing hash of the provided fields.
+    """Add a column holding a hash of the given fields, to use as a key.
 
-    fields must be provided and lists every column to fold into the hash -
-    to include geometry, add the geometry column's name (df.geometry.name,
-    typically "geometry") to fields explicitly; omit it to hash on
-    attributes only.
+    Args:
+        df (GeoDataFrame or DataFrame): The data to add the key to.
+        new_field (str): Name of the new column. Must not already exist in `df`.
+        fields (list of str): Every column to fold into the hash. To include
+            geometry, add the geometry column's name (`df.geometry.name`,
+            typically `"geometry"`); omit it to hash on attributes only.
+        drop_null_geometry (bool, optional): Drop records with null geometry,
+            with a warning. Only valid when the geometry column is in `fields`,
+            where it defaults to `True`. If `False`, a null geometry is hashed as a
+            null, so those records are keyed on their other fields alone. A
+            geometry-only hash has nothing else to key them on, so null
+            geometries raise there instead.
+        allow_duplicates (bool): Don't raise when two records get the same hash
+            (they are reported as `DUPLICATES` by `compare()`). Not applied to a
+            geometry-only hash: a duplicate there always raises, since geometry
+            alone can't reliably pair records between datasets when more than
+            one shares a location.
+        precision (float): Coordinate precision to round geometries to before
+            hashing, in the data's units: a power of ten from 1 to 0.00000001.
+            Default 0.01 (1cm); on data in degrees, the default is changed to
+            0.0000001, with a warning.
 
-    drop_null_geometry only has meaning when the geometry field is included
-    in fields - specifying it otherwise raises, rather than silently having
-    no effect. When applicable, it defaults to True (drop null geometries
-    with a warning) if not specified. With drop_null_geometry=False, a null
-    geometry is hashed as a null (as a null attribute is), so records without
-    geometry are keyed on their other hashed fields alone - two such records
-    sharing those fields get the same hash (the usual duplicate case, see
-    allow_duplicates). A geometry-only hash has nothing else to key them on,
-    so null geometries raise there instead.
+    Returns:
+        GeoDataFrame or DataFrame: A copy of `df` with the new column.
 
-    allow_duplicates does not apply to a geometry-only hash (fields is just
-    the geometry column) - a duplicate hash always raises there, since geometry
-    alone can't reliably pair records between datasets when more than one
-    shares a location.
+    Raises:
+        ValueError: If the inputs are invalid, or a hash is duplicated and
+            `allow_duplicates` is not set.
     """
     # validate precision
     if precision not in fcd.valid_precisions:
@@ -804,48 +813,68 @@ def compare(
     promote_multi=True,
     strict_types=False,
 ):
-    """
-    Compare two GeoDataFrames, returning the results as a dict of DataFrames.
+    """Compare two GeoDataFrames, matching their records by primary key.
 
-    Sources MUST:
-    - have valid, compatible primary keys (non-null, and unique unless
-      allow_duplicates - see below)
-    - have at least one equivalent column (ok if this is just the primary key)
-    - equivalent column names must be of equivalent types (unless strict_types,
-      integers of differing width are accepted with a warning, and compared as
-      their smallest common type - eg Int16/Int32 as Int32)
-    - have supported geometry types and equivalent coordinate reference systems
+    Both sources must:
 
-    If allow_duplicates, a duplicated primary key does not raise - instead, all
-    but the first occurrence of each duplicated key are dropped (independently
-    in each source) before comparing, and returned separately as "DUPLICATES"
-    (full source schema, plus a "_fcd_source_" column set to suffix_a/suffix_b
-    identifying which source each record was dropped from).
+    - have the primary key column, with no null values, and no duplicates
+      unless `allow_duplicates` is set
+    - share at least one column (the primary key is enough)
+    - have the same types for the columns they share (see `strict_types`)
+    - have supported geometry types (`POINT`, `LINESTRING`, `POLYGON` and their
+      `MULTI*` equivalents) and the same coordinate reference system
 
-    If promote_multi (the default) and the sources between them mix single and
-    multipart geometries of the same base type (e.g. Point and MultiPoint),
-    all geometries are promoted to multipart before comparison - so a feature
-    stored single-part in one source and multi-part in the other compares as
-    unchanged. Set promote_multi=False for stricter checking: geometries are
-    compared as-is, and such a feature is reported as MODIFIED_GEOM.
+    Args:
+        df_a (GeoDataFrame or DataFrame): Source A, typically the older version.
+        df_b (GeoDataFrame or DataFrame): Source B, typically the newer version.
+        primary_key (str): Column common to both sources that identifies each
+            record. For a composite key, generate one with `add_hash_key()`.
+        fields (list of str, optional): Columns to compare (the primary key need
+            not be listed). Defaults to all columns common to both sources.
+        ignore_fields (list of str, optional): Columns to leave out of the
+            comparison, matched case-insensitively.
+        precision (float): Coordinate precision for comparing geometries, in the
+            data's units: a power of ten from 1 to 0.00000001. Default 0.01
+            (1cm); on data in degrees, the default is changed to 0.0000001, with
+            a warning.
+        suffix_a (str): Suffix for source A's columns in `MODIFIED_ATTR` and
+            `MODIFIED_BOTH`, and its label in `DUPLICATES`. Default `"a"`.
+        suffix_b (str): Suffix for source B's columns, as `suffix_a`. Default `"b"`.
+        allow_duplicates (bool): Don't raise on a duplicated primary key.
+            Instead, the first record with each key is compared, and the others
+            are dropped from the source they were found in and returned as
+            `DUPLICATES`.
+        promote_multi (bool): When the sources mix single and multipart
+            geometries of the same type (eg Point and MultiPoint), promote all
+            to multipart before comparing, so a feature stored single-part in
+            one source and multipart in the other is unchanged. Set `False` to
+            compare geometries as-is, reporting such a feature as `MODIFIED_GEOM`.
+            Default `True`.
+        strict_types (bool): Raise if the types of shared columns differ at all.
+            By default, integer columns of different widths (eg Int32 and Int64)
+            are compared as the smallest type holding both, with a warning.
 
-    If strict_types, field types must match exactly - integer fields of
-    differing width (e.g. Int32 vs Int64) raise rather than being compared as
-    their smallest common type.
+    Returns:
+        dict: The results, a GeoDataFrame (or DataFrame, for sources without
+        geometry) for each category:
 
-    The results dict has seven entries:
-    - NEW: additions (with same schema as dataset b)
-    - DELETED: deletions (with same schema as dataset a)
-    - UNCHANGED: unchanged records (with same schema as dataset a)
-    - MODIFIED_GEOM: modifications - geometry only (with same schema as dataset b)
-    - MODIFIED_ATTR: modifications - attribute only (modified schema)
-    - MODIFIED_BOTH: modifications - geometry and attribute (modified schema)
-    - DUPLICATES: records dropped due to a duplicated primary key (only
-      non-empty if allow_duplicates)
+        - `NEW`: records only in B, with B's columns
+        - `DELETED`: records only in A, with A's columns
+        - `UNCHANGED`: records in both and unchanged, with A's columns
+        - `MODIFIED_GEOM`: records whose geometry changed, with B's columns
+        - `MODIFIED_ATTR`: records whose attributes changed
+        - `MODIFIED_BOTH`: records whose geometry and attributes changed
+        - `DUPLICATES`: records dropped for a duplicated primary key, with their
+          source's columns and a `_fcd_source_` column (`suffix_a` or `suffix_b`).
+          Empty unless `allow_duplicates` is set.
 
-    The attribute change dataframes include columns common to both sources, and
-    for columns where changes have occurred, values from both sources (a column
-    for each source).
+        `MODIFIED_ATTR` and `MODIFIED_BOTH` have the primary key, the geometry,
+        and for each column changed in any of their records, a column of each
+        source's values (named with `suffix_a`/`suffix_b`). Values a record didn't
+        change are null.
+
+    Raises:
+        ValueError: If the sources don't meet the requirements above.
     """
     (
         df_a,
@@ -1312,23 +1341,55 @@ def compare_files(
     promote_multi=True,
     strict_types=False,
 ):
-    """Compare two files, returning the results as compare() does.
+    """Compare two files, optionally writing the results to a file.
 
-    - reads table_a from file_a and table_b from file_b (or a file's only
-      table, if not given). A file_a of "-" reads GeoJSON from stdin
-    - if no primary_key is given, adds one to each source as hash_key, a hash
-      of hash_fields (the complete list of fields to hash, including the
-      geometry field's name if geometry is to be included)
-    - compares the two with compare()
+    Reads both files, adds a generated key if no `primary_key` is given, compares
+    them with `compare()` and returns the results.
 
-    If results_file is given, the results are also written to it: a .gdb
-    (File Geodatabase) or .gpkg (GeoPackage), by its extension, replacing any
-    existing file. Each category is written as a table, except UNCHANGED, and
-    empty ones are skipped. If write_sources, both sources are written too, as
-    tables source_<suffix_a> and source_<suffix_b> - always, when a hash key
-    was generated, so the generated keys can be looked up.
+    Args:
+        file_a (str): Path to source A, any format GDAL reads, or parquet.
+        file_b (str): Path to source B, as `file_a`.
+        table_a (str, optional): Table to read from `file_a`. Defaults to the
+            file's only table.
+        table_b (str, optional): Table to read from `file_b`, as `table_a`.
+        primary_key (str, optional): Column common to both sources that
+            identifies each record. If not given, `hash_fields` is required.
+        fields (list of str, optional): Columns to compare. See `compare()`.
+        ignore_fields (list of str, optional): Columns to leave out of the
+            comparison. See `compare()`.
+        suffix_a (str): Suffix for source A's columns. See `compare()`.
+        suffix_b (str): Suffix for source B's columns. See `compare()`.
+        drop_null_geometry (bool, optional): When geometry is hashed, drop
+            records with null geometry. See `add_hash_key()`.
+        crs (str, optional): Coordinate reference system to reproject both
+            sources to before comparing (eg `"EPSG:3005"`).
+        hash_key (str): Name of the generated key column, if no `primary_key`.
+            Default `"fcd_hash_id"`.
+        hash_fields (list of str, optional): Columns to hash into a key, if no
+            `primary_key`. Include the geometry column's name (typically
+            `"geometry"`) to include geometry in the hash.
+        precision (float): Coordinate precision for hashing and comparing
+            geometries. See `compare()`.
+        results_file (str, optional): Path to write the results to, a `.gdb`
+            (File Geodatabase) or `.gpkg` (GeoPackage) by its extension,
+            replacing any existing file. Each category except `UNCHANGED` is
+            written as a table; empty categories are skipped.
+        write_sources (bool): Also write both sources to `results_file`, as
+            tables `source_<suffix_a>` and `source_<suffix_b>`. Always done when a
+            key is generated, so the generated keys can be looked up.
+        allow_duplicates (bool): Compare the first record of each duplicated
+            key, returning the others as `DUPLICATES`. See `compare()`.
+        promote_multi (bool): Promote mixed single and multipart geometries to
+            multipart before comparing. See `compare()`. Default `True`.
+        strict_types (bool): Raise if the types of shared columns differ at
+            all. See `compare()`.
 
-    See compare() for the results and the comparison options.
+    Returns:
+        dict: The results of `compare()`, a GeoDataFrame for each category.
+
+    Raises:
+        ValueError: If the sources can't be compared, or `results_file` doesn't
+            end in `.gdb` or `.gpkg`.
     """
     if write_sources and not results_file:
         raise ValueError("write_sources needs a results_file to write the sources to")
