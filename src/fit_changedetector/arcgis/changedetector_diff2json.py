@@ -1,5 +1,5 @@
 # ruff: noqa: I001
-# an arcgis script tool wrapping `changedetector diff` CLI
+# an arcgis script tool wrapping `changedetector compare` CLI, writing its JSON summary
 import os
 
 import arcpy
@@ -43,7 +43,9 @@ def changedetector():
 
     changedetector_common.resolve_sources(param)
     cli_args = build_cli_args(param, out_file)
-    changedetector_common.run_tool("diff", param, logfile, cli_args, out_file=out_file)
+    changedetector_common.run_tool(
+        "compare", param, logfile, cli_args, out_file=out_file
+    )
 
     # publish the JSON summary path as this tool's derived output parameter
     arcpy.SetParameterAsText(15, str(out_file))

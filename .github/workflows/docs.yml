@@ -1,0 +1,66 @@
+name: Docs
+
+# Builds the Sphinx docs (docs/) on pull requests, and publishes them to
+# GitHub Pages from main
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/docs.yml'
+      - 'docs/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'src/fit_changedetector/**'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/docs.yml'
+      - 'docs/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'src/fit_changedetector/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0  # setuptools_scm needs full history/tags to derive the version
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Build docs
+        # -W: warnings (eg a malformed docstring) fail the build
+        run: uv run --locked --group docs sphinx-build -W docs docs/_build
+
+      - name: Upload docs
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          path: docs/_build
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5.0.1

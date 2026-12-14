@@ -3,3 +3,6 @@
 src/fit_changedetector/_version.py
 *.egg-info/
 build/
+
+# Sphinx docs build
+docs/_build/

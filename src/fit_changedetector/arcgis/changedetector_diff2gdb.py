@@ -1,5 +1,5 @@
 # ruff: noqa: I001
-# an arcgis script tool wrapping `changedetector diff2gdb` CLI
+# an arcgis script tool wrapping `changedetector compare --results-file` CLI
 import os
 
 import arcpy
@@ -9,9 +9,11 @@ import changedetector_common
 
 def build_cli_args(param, out_file):
     args = changedetector_common.build_common_diff_args(param)
-    args += ["--out-file", str(out_file)]
+    # the .gdb only: the summary would go to stdout, which run_cli() streams
+    # into the tool's messages
+    args += ["--results-file", str(out_file), "--no-summary"]
     if param["dump_inputs"]:
-        args.append("--dump-inputs")
+        args.append("--write-sources")
     args += changedetector_common.build_verbosity_args(param["debug"])
     return args
 
@@ -45,7 +47,7 @@ def changedetector():
     changedetector_common.resolve_sources(param)
     cli_args = build_cli_args(param, out_file)
     changedetector_common.run_tool(
-        "diff2gdb", param, logfile, cli_args, out_file=out_file
+        "compare", param, logfile, cli_args, out_file=out_file
     )
 
     # publish the .gdb path as this tool's derived output parameter

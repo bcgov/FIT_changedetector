@@ -51,3 +51,11 @@ write_to = "src/fit_changedetector/_version.py"
 
 [tool.ruff]
 line-length = 88
+
+[dependency-groups]
+docs = [
+    "myst-parser>=5.2.0",
+    "sphinx>=9.0.4",
+    "sphinx-click>=6.2.0",
+    "sphinx-rtd-theme>=3.1.0",
+]

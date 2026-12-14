@@ -50,8 +50,8 @@ def find_venv_python():
 # our handlers don't intercept log records from unrelated code sharing this
 # ArcGIS Pro session (eg other script tools/toolboxes using the root logger).
 # Shared by both entry-point scripts - each clears/re-adds handlers via
-# setup_logging() at the start of its own run, so running diff2gdb then diff
-# (or vice versa) in the same session doesn't leak handlers between them.
+# setup_logging() at the start of its own run, so running one tool then the
+# other in the same session doesn't leak handlers between them.
 LOG = logging.getLogger("fit_changedetector.arcgis")
 LOG.propagate = False
 
@@ -199,15 +199,16 @@ def translate_hash_fields(param):
 
 
 def build_common_diff_args(param):
-    """CLI args shared by `diff` and `diff2gdb` - mirrors cli.py's common_diff_options.
+    """CLI args shared by both tools' `compare` runs - mirrors cli.py's
+    common_compare_options.
 
     Expects param to already have file/layer keys from resolve_sources().
     """
     args = [param["original_file"], param["new_file"]]
     if param["original_layer"]:
-        args += ["--layer-a", param["original_layer"]]
+        args += ["--table-a", param["original_layer"]]
     if param["new_layer"]:
-        args += ["--layer-b", param["new_layer"]]
+        args += ["--table-b", param["new_layer"]]
     if param["primary_key"]:
         args += ["--primary-key", param["primary_key"]]
     if param["fields"]:
