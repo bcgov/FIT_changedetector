@@ -39,7 +39,7 @@ Compare the test datasets, using a hash of geometry and the column `park_name` a
 
 ## Output files
 
-Results (`--results-file`) and `add-hash-key` output are written as `.gdb` or `.gpkg`, by the file's extension, replacing any existing file. Each results category except UNCHANGED is written as a table, and empty categories are skipped. `--write-sources` also writes both sources, as tables `source_<suffix>`; this is always done when a hash key is generated, so the generated keys can be looked up. A `.gdb` table holds a single geometry type, so sources mixing geometry types (eg points and polygons) can only be written to `.gpkg`.
+Results (`--results-file`) and `add-hash-key` output are written as `.gdb` or `.gpkg`, by the file's extension, replacing any existing file. Each results category except `UNCHANGED` is written as a table, and empty categories are skipped. `--write-sources` also writes both sources, as tables `source_<suffix>`; this is always done when a hash key is generated, so the generated keys can be looked up. A `.gdb` table holds a single geometry type, so sources mixing geometry types (eg points and polygons) can only be written to `.gpkg`.
 
 `.gdb` output is written with GDAL's `TARGET_ARCGIS_VERSION=ARCGIS_PRO_3_2_OR_LATER` option, so 64-bit integer fields are written as 64-bit integers (rather than as floating point, which cannot exactly represent every value above 2^53 - eg large ids). Reading these fields requires ArcGIS Pro 3.2 or later.
 
@@ -57,7 +57,7 @@ A duplicated key is an error by default. With `--allow-duplicates`, all but the 
 
 ### Geometry and types
 
-By default, when the sources mix single and multipart geometries of the same type (eg Point and MultiPoint), all geometries are promoted to multipart before comparing, so a feature stored single-part in one source and multi-part in the other is UNCHANGED. With `--no-promote-multi` geometries are compared as-is, and such a feature is MODIFIED_GEOM. See [geometry change detection](geometry.md).
+By default, when the sources mix single and multipart geometries of the same type (eg Point and MultiPoint), all geometries are promoted to multipart before comparing, so a feature stored single-part in one source and multi-part in the other is `UNCHANGED`. With `--no-promote-multi` geometries are compared as-is, and such a feature is `MODIFIED_GEOM`. See [geometry change detection](geometry.md).
 
 Integer fields of differing width (eg Integer vs Integer64) are compared as the smallest integer type holding both, with a warning. `--strict-types` makes this an error.
 
