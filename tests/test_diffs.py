@@ -1975,3 +1975,26 @@ def test_validate_duplicates_dropped_with_cast_and_renamed_geometry():
     diff = fcd.gdf_diff(df_a, df_b, "id", allow_duplicates=True)
     assert sorted(diff["UNCHANGED"]["id"]) == [1, 2]
     assert sorted(diff["DUPLICATES"]["v"]) == ["x2", "y2"]
+
+
+def test_gdf_diff_unchanged_keeps_source_dtypes_with_additions():
+    """UNCHANGED keeps the source's column types when there are NEW records.
+    It used to be built with an outer merge against the change keys, which
+    turned int64 columns into float64 and bool into object whenever there was
+    an addition"""
+    df_a = GeoDataFrame(
+        {"id": [1, 2], "n": [10, 20], "flag": [True, False]},
+        geometry=[Point(0, 0), Point(1, 1)],
+        crs=3005,
+    )
+    df_b = GeoDataFrame(
+        {"id": [1, 2, 3], "n": [10, 20, 30], "flag": [True, False, True]},
+        geometry=[Point(0, 0), Point(1, 1), Point(2, 2)],
+        crs=3005,
+    )
+    diff = fcd.gdf_diff(df_a, df_b, "id")
+    assert list(diff["NEW"]["id"]) == [3]
+    unchanged = diff["UNCHANGED"]
+    assert list(unchanged["id"]) == [1, 2]
+    assert unchanged["n"].dtype == "int64"
+    assert unchanged["flag"].dtype == "bool"
