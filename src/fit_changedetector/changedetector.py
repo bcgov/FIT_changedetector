@@ -13,6 +13,7 @@ import pandas
 import pyarrow
 import pyarrow.parquet
 import pyogrio
+import shapely
 from shapely.geometry.linestring import LineString
 from shapely.geometry.multilinestring import MultiLineString
 from shapely.geometry.multipoint import MultiPoint
@@ -707,6 +708,56 @@ def _validate_and_prepare_diff_inputs(
     return df_a, df_b, df_a_src, df_b_src, fields, spatial, duplicates_a, duplicates_b
 
 
+def _drop_identical(df_a, df_b, spatial):
+    """Drop records that are identical in df_a and df_b, before gdf_diff compares.
+
+    df_a and df_b are indexed by a unique primary key and have the same columns.
+    A record is identical when its key is in both, every attribute is equal
+    (nulls equal to nulls, as in DataFrame.compare) and its geometry is
+    identical coordinate for coordinate (shapely.equals_identical), or missing
+    in both. Such a record always passes gdf_diff's attribute compare and its
+    geom_equals_exact check at any precision, so dropping it changes no result:
+    gdf_diff reports every record of df_a that it does not find changed as
+    UNCHANGED. Skipping them saves the merge, compare and normalize work (and
+    memory) on records that have not changed (#162).
+
+    Returns df_a, df_b without the identical records.
+    """
+    # positions of the keys common to both, without aligning (copying) frames
+    pos_b = df_b.index.get_indexer(df_a.index)
+    pos_a = numpy.flatnonzero(pos_b >= 0)
+    pos_b = pos_b[pos_a]
+    identical = numpy.ones(len(pos_a), dtype=bool)
+
+    # compare one column at a time, only while candidates remain
+    for col in df_a.columns:
+        if not identical.any():
+            break
+        if spatial and col == "geometry":
+            continue
+        a = df_a[col].iloc[pos_a].reset_index(drop=True)
+        b = df_b[col].iloc[pos_b].reset_index(drop=True)
+        equal = (a == b) | (a.isna() & b.isna())
+        identical &= equal.fillna(False).to_numpy(dtype=bool)
+
+    if spatial and identical.any():
+        geom_a = numpy.asarray(df_a.geometry.array)[pos_a]
+        geom_b = numpy.asarray(df_b.geometry.array)[pos_b]
+        identical &= shapely.equals_identical(geom_a, geom_b) | (
+            shapely.is_missing(geom_a) & shapely.is_missing(geom_b)
+        )
+
+    if not identical.any():
+        return df_a, df_b
+
+    keep_a = numpy.ones(len(df_a), dtype=bool)
+    keep_a[pos_a[identical]] = False
+    keep_b = numpy.ones(len(df_b), dtype=bool)
+    keep_b[pos_b[identical]] = False
+    LOG.debug(f"{int(identical.sum())} identical record(s) skipped before comparison")
+    return df_a[keep_a], df_b[keep_b]
+
+
 def gdf_diff(
     df_a: geopandas.GeoDataFrame,
     df_b: geopandas.GeoDataFrame,
@@ -809,6 +860,10 @@ def gdf_diff(
     df_a = df_a.set_index(primary_key)
     df_b = df_b.set_index(primary_key)
 
+    # skip records that are identical in both - they are UNCHANGED whatever
+    # the precision, and need not go through the merge/compare/normalize below
+    df_a, df_b = _drop_identical(df_a, df_b, spatial)
+
     # find additions / deletions by joining on indexes
     joined = df_a.merge(
         df_b,
@@ -874,10 +929,21 @@ def gdf_diff(
         common_mod_geoms = common.rename(columns=column_name_remap_b)[columns]
         # a record with no geometry in either source is unchanged
         # (geom_equals_exact is False for two missing geometries), while
-        # missing -> present or present -> missing is a modification
-        geom_equal = common_a.normalize().geom_equals_exact(
-            common_b.normalize(), precision
-        ) | (common_a.geometry.isna() & common_b.geometry.isna())
+        # missing -> present or present -> missing is a modification.
+        # Identical geometries are equal at any precision: normalize (which
+        # copies each geometry) only those that differ
+        geom_a = numpy.asarray(common_a.geometry.array)
+        geom_b = numpy.asarray(common_b.geometry.array)
+        geom_equal = shapely.equals_identical(geom_a, geom_b) | (
+            shapely.is_missing(geom_a) & shapely.is_missing(geom_b)
+        )
+        differ = ~geom_equal
+        if differ.any():
+            geom_equal[differ] = shapely.equals_exact(
+                shapely.normalize(geom_a[differ]),
+                shapely.normalize(geom_b[differ]),
+                precision,
+            )
         modified_geometries = common_mod_geoms[~geom_equal]
 
         # join modified attributes to modified geometries,

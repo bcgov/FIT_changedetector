@@ -103,6 +103,7 @@ dependencies = [
     { name = "pandas" },
     { name = "pyarrow" },
     { name = "pyogrio" },
+    { name = "shapely" },
 ]
 
 [package.optional-dependencies]
@@ -123,6 +124,7 @@ requires-dist = [
     { name = "pyarrow" },
     { name = "pyogrio", specifier = ">=0.12.0" },
     { name = "pytest", marker = "extra == 'test'" },
+    { name = "shapely", specifier = ">=2.1" },
 ]
 provides-extras = ["test"]
 

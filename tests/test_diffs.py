@@ -23,6 +23,7 @@ from shapely.geometry import (
 import fit_changedetector as fcd
 from fit_changedetector.changedetector import (
     _common_int_dtype,
+    _drop_identical,
     _hash_record,
     _read_and_diff,
     _validate_and_prepare_diff_inputs,
@@ -1815,3 +1816,121 @@ def test_diff_to_json_unserializable_key_writes_nothing(tmp_path, monkeypatch):
     with pytest.raises(TypeError, match="can't be written to JSON"):
         fcd.diff_to_json("a", "b", None, None, primary_key="pk", out_file=str(out))
     assert not out.exists()
+
+
+def test_drop_identical_keeps_only_records_that_differ():
+    """_drop_identical drops records equal in attributes (nulls equal) and
+    identical in geometry (or missing in both), and keeps everything else -
+    see https://github.com/bcgov/FIT_changedetector/issues/162"""
+    df_a = GeoDataFrame(
+        {
+            "id": [1, 2, 3, 4, 5, 6, 7],
+            "v": ["x", None, "z", "w", "u", "t", "s"],
+            "n": pandas.array([1, pandas.NA, 3, 4, 5, 6, 7], dtype="Int64"),
+            "f": [1.0, numpy.nan, 3.0, 4.0, 5.0, 6.0, 7.0],
+        },
+        geometry=[
+            Point(0, 0),
+            Point(1, 1),
+            None,
+            Point(3, 3),
+            Point(4, 4),
+            Polygon([(0, 0), (1, 0), (1, 1), (0, 0)]),
+            Point(6, 6),
+        ],
+        crs=3005,
+    ).set_index("id")
+    df_b = GeoDataFrame(
+        {
+            "id": [7, 6, 5, 4, 3, 2, 1, 8],
+            "v": ["s", "t", "u", "W", "z", None, "x", "r"],
+            "n": pandas.array([7, 6, 5, 4, 3, pandas.NA, 1, 8], dtype="Int64"),
+            "f": [7.0, 6.0, 5.0, 4.0, 3.0, numpy.nan, 1.0, 8.0],
+        },
+        geometry=[
+            Point(6, 6),
+            # same polygon, different start vertex: equal, not identical
+            Polygon([(1, 0), (1, 1), (0, 0), (1, 0)]),
+            Point(4, 4.001),
+            Point(3, 3),
+            None,
+            Point(1, 1),
+            Point(0, 0),
+            Point(8, 8),
+        ],
+        crs=3005,
+    ).set_index("id")
+    a, b = _drop_identical(df_a, df_b, spatial=True)
+    assert sorted(a.index) == [4, 5, 6]
+    assert sorted(b.index) == [4, 5, 6, 8]
+
+
+def test_gdf_diff_skipping_identical_records_same_result():
+    """Records skipped as identical are reported UNCHANGED, and records that
+    are equal only within precision or after normalizing still are too"""
+    df_a = GeoDataFrame(
+        {"id": [1, 2, 3, 4, 5, 6], "v": ["x", "y", "z", "w", "u", None]},
+        geometry=[
+            Point(0, 0),
+            Point(1, 1),
+            Polygon([(0, 0), (1, 0), (1, 1), (0, 0)]),
+            Point(3, 3),
+            Point(4, 4),
+            None,
+        ],
+        crs=3005,
+    )
+    df_b = GeoDataFrame(
+        {"id": [1, 2, 3, 4, 5, 7], "v": ["x", "Y", "z", "w", "U", "n"]},
+        geometry=[
+            Point(0, 0),
+            Point(1, 1),
+            Polygon([(1, 0), (1, 1), (0, 0), (1, 0)]),
+            Point(3, 3.001),
+            Point(9, 9),
+            Point(7, 7),
+        ],
+        crs=3005,
+    )
+    diff = fcd.gdf_diff(df_a, df_b, "id")
+    assert sorted(diff["UNCHANGED"]["id"]) == [1, 3, 4]
+    assert list(diff["MODIFIED_ATTR"]["id"]) == [2]
+    assert list(diff["MODIFIED_BOTH"]["id"]) == [5]
+    assert len(diff["MODIFIED_GEOM"]) == 0
+    assert list(diff["NEW"]["id"]) == [7]
+    assert list(diff["DELETED"]["id"]) == [6]
+    # at 0.1mm precision, id 4 (moved 1mm in y) is a geometry change
+    diff = fcd.gdf_diff(df_a, df_b, "id", precision=0.0001)
+    assert list(diff["MODIFIED_GEOM"]["id"]) == [4]
+
+
+def test_gdf_diff_all_identical():
+    df = GeoDataFrame(
+        {"id": [1, 2], "v": ["x", "y"]}, geometry=[Point(0, 0), None], crs=3005
+    )
+    diff = fcd.gdf_diff(df, df.copy(), "id")
+    assert sorted(diff["UNCHANGED"]["id"]) == [1, 2]
+    for key in ("NEW", "DELETED", "MODIFIED_ATTR", "MODIFIED_GEOM", "MODIFIED_BOTH"):
+        assert len(diff[key]) == 0
+
+
+# shapely warns when building a geometry with a NaN coordinate
+@pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning")
+def test_gdf_diff_nan_coordinates_identical_unchanged():
+    """A geometry with a NaN coordinate, identical in both sources, is UNCHANGED.
+    Before #162 it was MODIFIED_GEOM, as equals_exact never treats NaN as equal;
+    equals_identical does"""
+    line = LineString([(0, 0), (1, float("nan"))])
+    df_a = GeoDataFrame(
+        {"id": [1, 2], "v": ["x", "y"]}, geometry=[line, line], crs=3005
+    )
+    df_b = GeoDataFrame(
+        {"id": [1, 2], "v": ["x", "Y"]}, geometry=[line, line], crs=3005
+    )
+    diff = fcd.gdf_diff(df_a, df_b, "id")
+    # id 1 is dropped as identical before the merge; id 2 (attribute change)
+    # reaches the geometry comparison, where its geometry is equal
+    assert list(diff["UNCHANGED"]["id"]) == [1]
+    assert list(diff["MODIFIED_ATTR"]["id"]) == [2]
+    assert len(diff["MODIFIED_GEOM"]) == 0
+    assert len(diff["MODIFIED_BOTH"]) == 0
