@@ -506,11 +506,23 @@ def _drop_duplicate_keys(df_src, primary_key, label, allow_duplicates):
 
 
 def _comparison_frame(df_src, fields, casts, spatial):
-    """The frame gdf_diff compares, made from a full-schema source as
-    _validate_and_prepare_diff_inputs makes it: geometry column named "geometry",
-    only *fields*, and integer fields cast to the common types in *casts*.
+    """Make the frame that gdf_diff compares from a full-schema source.
 
-    The columns are not copied (pandas copy-on-write), apart from those cast.
+    Each source is kept twice: the full-schema source (all columns, original
+    names), used to build the outputs, and the comparison frame. This makes the
+    comparison frame again, in the same steps as _validate_and_prepare_diff_inputs:
+
+    - rename the geometry column to "geometry" (a GeoParquet source can name it
+      differently)
+    - keep only *fields*, the columns being compared
+    - cast integer columns to the type shared by both sources, as recorded in
+      *casts* (eg {"n": "Int64"} when n is Int32 in one source, Int64 in the other)
+
+    It is used after duplicate keys are dropped from the source. Making the
+    comparison frame from the deduplicated source, rather than dropping the
+    duplicates from both frames, means the records are not copied twice: renaming
+    and selecting columns don't copy data (pandas copy-on-write), so the two frames
+    share their columns. Only a cast column is copied.
     """
     df = df_src
     if spatial and df.geometry.name != "geometry":
