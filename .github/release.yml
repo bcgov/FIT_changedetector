@@ -2,6 +2,7 @@ changelog:
   exclude:
     labels:
       - dependencies
+      - skip-changelog
   categories:
     - title: Breaking Changes
       labels:
