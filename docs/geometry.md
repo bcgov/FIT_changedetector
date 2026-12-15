@@ -10,6 +10,9 @@ Prior to comparing geometries, fit_changedetector will:
   geometries as-is (such a feature is then `MODIFIED_GEOM`)
 - apply coordinate precision tolerance (`-p`/`--precision`, default 0.01)
 
+Z values are compared too, within the same tolerance. A geometry with Z in one
+source and not the other is `MODIFIED_GEOM`.
+
 On the other hand, a new vertex in an otherwise unchanged geometry will be
 considered as `MODIFIED_GEOM`. See geopandas
 [geom_equals_exact](https://geopandas.org/en/stable/docs/reference/api/geopandas.GeoSeries.geom_equals_exact.html)

@@ -220,6 +220,64 @@ def test_compare_null_geometry_in_both_unchanged():
     assert len(diff["MODIFIED_ATTR"]) == 0
 
 
+def test_compare_z_changes():
+    """Z is compared too, within the precision - see
+    https://github.com/bcgov/FIT_changedetector/issues/177"""
+    square = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)]
+    # the same ring, starting at another vertex
+    square_b = [(1, 0), (1, 1), (0, 1), (0, 0), (1, 0)]
+
+    def z(coords, zs):
+        return [(x, y, zs.get((x, y), 1)) for x, y in coords]
+
+    df_a = GeoDataFrame(
+        {"id": [1, 2, 3, 4, 5, 6], "v": ["a"] * 6},
+        geometry=[
+            Point(1, 2, 10),
+            LineString([(0, 0, 1), (1, 1, 1)]),
+            Polygon(z(square, {})),
+            Point(1, 2, 10),
+            Polygon(z(square, {})),
+            Point(1, 2, 10),
+        ],
+        crs=3005,
+    )
+    df_b = GeoDataFrame(
+        {"id": [1, 2, 3, 4, 5, 6], "v": ["a"] * 5 + ["b"]},
+        geometry=[
+            Point(1, 2, 99),  # Z changed
+            LineString([(0, 0, 1), (1, 1, 5)]),  # Z changed at one vertex
+            Polygon(z(square_b, {(1, 1): 5})),  # Z changed, vertices reordered
+            Point(1, 2, 10.001),  # Z changed within the precision
+            Polygon(z(square_b, {})),  # vertices reordered only
+            Point(1, 2, 99),  # Z and an attribute changed
+        ],
+        crs=3005,
+    )
+    diff = fcd.compare(df_a, df_b, "id")
+    assert sorted(diff["MODIFIED_GEOM"]["id"]) == [1, 2, 3]
+    assert sorted(diff["UNCHANGED"]["id"]) == [4, 5]
+    assert list(diff["MODIFIED_BOTH"]["id"]) == [6]
+
+
+def test_compare_z_added_or_missing():
+    """Z in one source and not the other is a geometry change; Z missing (NaN)
+    in both is not"""
+    df_a = GeoDataFrame(
+        {"id": [1, 2, 3]},
+        geometry=[Point(1, 2), Point(1, 2, 5), Point(1, 2, numpy.nan)],
+        crs=3005,
+    )
+    df_b = GeoDataFrame(
+        {"id": [1, 2, 3]},
+        geometry=[Point(1, 2, 5), Point(1, 2), Point(1, 2, numpy.nan)],
+        crs=3005,
+    )
+    diff = fcd.compare(df_a, df_b, "id")
+    assert sorted(diff["MODIFIED_GEOM"]["id"]) == [1, 2]
+    assert list(diff["UNCHANGED"]["id"]) == [3]
+
+
 def test_compare_hash_key_null_geometry_kept():
     """Records without geometry are tracked through a hash-keyed diff when
     drop_null_geometry=False: unchanged if their hashed attributes are
