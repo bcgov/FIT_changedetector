@@ -799,6 +799,31 @@ def _drop_identical(df_a, df_b, spatial):
     return df_a[keep_a], df_b[keep_b]
 
 
+def _z_equal(geom_a, geom_b, precision):
+    """Whether pairs of geometries, already equal in X and Y, have equal Z values.
+
+    shapely.equals_exact ignores Z. A pair passing it has the same vertices in
+    the same order, so their Z values line up vertex by vertex. Z in one
+    geometry and not the other is a difference; otherwise Z values must be
+    within precision of each other, or both missing (NaN).
+    """
+    has_z_a = shapely.has_z(geom_a)
+    equal = has_z_a == shapely.has_z(geom_b)
+    check = has_z_a & equal
+    if check.any():
+        z_a, index = shapely.get_coordinates(
+            geom_a[check], include_z=True, return_index=True
+        )
+        z_b = shapely.get_coordinates(geom_b[check], include_z=True)
+        z_a, z_b = z_a[:, 2], z_b[:, 2]
+        same = (numpy.abs(z_a - z_b) <= precision) | (
+            numpy.isnan(z_a) & numpy.isnan(z_b)
+        )
+        changed = numpy.bincount(index[~same], minlength=int(check.sum())) > 0
+        equal[check] = ~changed
+    return equal
+
+
 def compare(
     df_a: geopandas.GeoDataFrame,
     df_b: geopandas.GeoDataFrame,
@@ -1000,11 +1025,13 @@ def compare(
         )
         differ = ~geom_equal
         if differ.any():
-            geom_equal[differ] = shapely.equals_exact(
-                shapely.normalize(geom_a[differ]),
-                shapely.normalize(geom_b[differ]),
-                precision,
-            )
+            norm_a = shapely.normalize(geom_a[differ])
+            norm_b = shapely.normalize(geom_b[differ])
+            # equals_exact compares X and Y only: check Z for the geometries
+            # it finds equal
+            equal = shapely.equals_exact(norm_a, norm_b, precision)
+            equal[equal] = _z_equal(norm_a[equal], norm_b[equal], precision)
+            geom_equal[differ] = equal
         modified_geometries = common_mod_geoms[~geom_equal]
 
         # join modified attributes to modified geometries,
